@@ -1,4 +1,4 @@
-"""Keyword-to-Bars AI Lyric Co-Writer and Multisyllabic Rhyme Lab."""
+"""Keyword-to-Bars AI Lyric Co-Writer, Freestyle Polisher, Multisyllabic Rhyme Lab & Rhyme Radar."""
 
 from __future__ import annotations
 
@@ -13,10 +13,12 @@ DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite"
 
 STYLE_OPTIONS: list[str] = [
     "Aussie / UK Drill",
+    "Sydney / Melb Grime 140",
     "Trap 808",
+    "Cinematic Opera-Rap",
+    "West Coast G-Funk",
     "90s Boom Bap",
     "Melodic Hook",
-    "Cinematic Opera-Rap",
     "Storytelling 16-Bar",
 ]
 
@@ -28,13 +30,15 @@ MOOD_OPTIONS: list[str] = [
     "Raw & Gritty",
 ]
 
+SONG_SECTIONS: list[str] = ["Hook", "Verse 1", "Verse 2", "Bridge / Outro"]
+
 LYRIC_SYSTEM_PROMPT = """You are a sharp, modern hip-hop lyric co-writer inside Jet's Sound Rocket Studio.
 Your job is to help the artist break writer's block fast with punchy, rhythmic, performance-ready bars.
 
 RULES:
 - Keep every bar rhythmic, natural to rap out loud, and packed with crisp multisyllabic and internal rhymes.
-- Match the requested sub-genre cadence (Drill, Trap, Boom Bap, Melodic Hook, Cinematic Opera-Rap, or Storytelling).
-- Never lecture, preach, moralize, or break character into generic advice.
+- Match the requested sub-genre cadence (Drill, Grime, Trap, Opera-Rap, West Coast, Boom Bap, Melodic Hook, or Storytelling).
+- Preserve the artist's voice, grit, and intent — never lecture, preach, moralize, or sound stiff.
 - Keep output crisp, scannable, and ready to drop straight onto a vocal booth teleprompter.
 - Avoid clichés and filler rhymes; favor vivid imagery, punchlines, and rhythmic pocket."""
 
@@ -83,6 +87,64 @@ def count_syllables_rough(line: str) -> int:
             count -= 1
         total += max(1, count)
     return total
+
+
+def _end_rhyme_key(line: str) -> str:
+    """Compute a lightweight phonetic end-rhyme bucket from the last word of a bar."""
+    words = re.findall(r"[A-Za-z]+", (line or "").lower())
+    if not words:
+        return ""
+    last = words[-1]
+    # Strip trailing silent 'e' for matching (e.g., night/light/strike/mic -> i-sound)
+    core = last[:-1] if (last.endswith("e") and len(last) > 3 and not last.endswith("le")) else last
+    m = re.search(r"([aeiouy]+[^aeiouy]*)$", core)
+    if not m:
+        return core[-2:]
+    tail = m.group(1)
+    # Normalize common slant/homophone endings
+    tail = re.sub(r"igh(t?)$", r"i\1", tail)
+    tail = re.sub(r"ck$", "k", tail)
+    tail = re.sub(r"c$", "k", tail)
+    tail = re.sub(r"y$", "i", tail)
+    return tail[:3]
+
+
+def analyze_rhyme_scheme(text: str) -> list[dict[str, Any]]:
+    """Return per-bar syllable count and Genius-style rhyme scheme tags (A, B, C...)."""
+    lines = [ln.strip() for ln in (text or "").splitlines() if ln.strip()]
+    buckets: dict[str, str] = {}
+    alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ"
+    results: list[dict[str, Any]] = []
+    for ln in lines:
+        if ln.startswith("[") and ln.endswith("]"):
+            results.append({"line": ln, "syllables": 0, "tag": "SEC", "end_word": ""})
+            continue
+        key = _end_rhyme_key(ln)
+        if key not in buckets:
+            buckets[key] = alphabet[len(buckets) % len(alphabet)]
+        words = re.findall(r"[A-Za-z']+", ln)
+        results.append(
+            {
+                "line": ln,
+                "syllables": count_syllables_rough(ln),
+                "tag": buckets[key],
+                "end_word": words[-1] if words else "",
+            }
+        )
+    return results
+
+
+def format_song_sheet(title: str, sections: dict[str, str]) -> str:
+    """Compile a clean multi-section studio song sheet for download or full-song teleprompter."""
+    header = (title or "Untitled Sound Rocket Track").strip()
+    blocks: list[str] = [f"# {header}", ""]
+    for sec in SONG_SECTIONS:
+        body = (sections.get(sec) or "").strip()
+        if body:
+            blocks.append(f"[{sec}]")
+            blocks.append(body)
+            blocks.append("")
+    return "\n".join(blocks).strip() + "\n"
 
 
 def build_bars_prompt(
@@ -143,6 +205,21 @@ def build_rhyme_bank_prompt(word: str, style: str) -> str:
     )
 
 
+def build_polish_draft_prompt(draft_text: str, style: str, mood: str) -> str:
+    """Build prompt for Flip My Freestyle / Polish Draft."""
+    return (
+        f"Style: {style}\n"
+        f"Mood: {mood}\n"
+        "Here is the artist's rough freestyle / notes draft:\n"
+        f"\"\"\"\n{draft_text.strip()}\n\"\"\"\n\n"
+        "Keep their exact story, vibe, and raw voice, but sharpen the syllable cadence and multisyllabic rhymes "
+        "so it hits cleanly over a beat. Return 2 crisp versions:\n"
+        "### Option 1 — Tightened Original (stays closest to their exact words)\n"
+        "### Option 2 — Studio Flip (punchier internal rhymes & harder pocket)\n"
+        "Put one bar per line so either version drops straight onto the teleprompter."
+    )
+
+
 def _call_gemini_text(prompt: str, api_key: str, model: str) -> str:
     """Call Gemini via google-genai SDK if installed, else pure-stdlib REST."""
     try:
@@ -156,7 +233,7 @@ def _call_gemini_text(prompt: str, api_key: str, model: str) -> str:
             config=types.GenerateContentConfig(
                 system_instruction=LYRIC_SYSTEM_PROMPT,
                 temperature=0.85,
-                max_output_tokens=900,
+                max_output_tokens=950,
             ),
         )
         text = getattr(resp, "text", None)
@@ -172,7 +249,7 @@ def _call_gemini_text(prompt: str, api_key: str, model: str) -> str:
     body = {
         "system_instruction": {"parts": [{"text": LYRIC_SYSTEM_PROMPT}]},
         "contents": [{"role": "user", "parts": [{"text": prompt}]}],
-        "generationConfig": {"temperature": 0.85, "maxOutputTokens": 900},
+        "generationConfig": {"temperature": 0.85, "maxOutputTokens": 950},
     }
     req = urllib.request.Request(
         url,
@@ -200,7 +277,6 @@ def _call_gemini_text(prompt: str, api_key: str, model: str) -> str:
 
 
 def _offline_bars(keywords: list[str], style: str, mood: str, bar_count: int) -> str:
-    """Deterministic offline starter options so the studio works even without an API key."""
     kws = keywords or ["rocket", "midnight", "stage", "coast"]
     k1 = kws[0]
     k2 = kws[1] if len(kws) > 1 else "spotlight"
@@ -212,26 +288,26 @@ def _offline_bars(keywords: list[str], style: str, mood: str, bar_count: int) ->
         f"Came from the {k2}, now we kickin' down the door",
         f"Locked in the pocket with the {k3} turned up high",
         f"Every single bar got that {k4} in the sky",
-        f"No wasted breath, yeah the cadence stay clean",
-        f"Counting four beats 'til I step in the scene",
-        f"Built from the ground, never foldin' on the mic",
-        f"Sound Rocket launchin' every time the drums strike",
+        "No wasted breath, yeah the cadence stay clean",
+        "Counting four beats 'til I step in the scene",
+        "Built from the ground, never foldin' on the mic",
+        "Sound Rocket launchin' every time the drums strike",
     ][: max(4, min(8, bar_count))]
 
     opt2 = [
         f"Dark chords swell like a curtain on the {k2}",
         f"Heavy 808 slide, feel the tremor in the {k1}",
         f"Double-time snap when the {k3} starts to bend",
-        f"Start with one spark, take it straight to the end",
-        f"Zero static in the booth, just the rhythm and the breath",
-        f"Turn the pressure into gold, leave the noise on the shelf",
+        "Start with one spark, take it straight to the end",
+        "Zero static in the booth, just the rhythm and the breath",
+        "Turn the pressure into gold, leave the noise on the shelf",
     ][: max(4, min(8, bar_count))]
 
     opt3 = [
         f"Yeah we lift off — {k1} in the night",
         f"{k2} glowing, keep the vision in sight",
         f"Catch that {k3}, ride the {k4} till it breaks",
-        f"One shot in the booth, watch the whole room shake",
+        "One shot in the booth, watch the whole room shake",
     ]
 
     return (
@@ -243,7 +319,6 @@ def _offline_bars(keywords: list[str], style: str, mood: str, bar_count: int) ->
 
 
 def _offline_finish_bar(setup_line: str, style: str) -> str:
-    """Offline punchline continuation helper."""
     line = setup_line.strip() or "Stepped in the booth with the 808 knocking"
     syls = count_syllables_rough(line)
     return (
@@ -263,6 +338,19 @@ def _offline_finish_bar(setup_line: str, style: str) -> str:
     )
 
 
+def _offline_polish_draft(draft_text: str, style: str) -> str:
+    raw_lines = [ln.strip() for ln in (draft_text or "").splitlines() if ln.strip()]
+    if not raw_lines:
+        raw_lines = ["Late night coast run, speakers on max", "Writing every bar till the whole room reacts"]
+    tight = raw_lines[:8]
+    flip = [f"{ln} — locked on the snare" if idx % 2 == 0 else ln for idx, ln in enumerate(tight)]
+    return (
+        f"*Offline Studio Helper ({style}) — add `GEMINI_API_KEY` for live Gemini flow polishing.*\n\n"
+        "### Option 1 — Tightened Original\n" + "\n".join(tight) + "\n\n"
+        "### Option 2 — Studio Flip\n" + "\n".join(flip)
+    )
+
+
 _OFFLINE_RHYME_FAMILIES: dict[str, tuple[list[str], list[str]]] = {
     "a": (["stage", "page", "cage", "wave", "blade", "frame", "flame", "name"],
           ["center stage", "turn the page", "neon haze", "break the cage", "heavy bass", "outer space"]),
@@ -278,7 +366,6 @@ _OFFLINE_RHYME_FAMILIES: dict[str, tuple[list[str], list[str]]] = {
 
 
 def _offline_rhyme_bank(word: str, style: str) -> str:
-    """Offline phonetic vowel-family rhyme sheet."""
     cleaned = (word or "rocket").strip()
     vowels = re.findall(r"[aeiou]", cleaned.lower())
     family_key = vowels[-1] if vowels else "o"
@@ -303,7 +390,6 @@ def extract_clean_bars(ai_output: str, option_index: int = 1) -> str:
     if not text:
         return ""
     sections = re.split(r"(?m)^###\s+.*$", text)
-    # sections[0] is preamble before first ###
     option_blocks = [s.strip() for s in sections[1:] if s.strip()]
     if option_blocks:
         idx = max(0, min(len(option_blocks) - 1, option_index - 1))
@@ -329,17 +415,11 @@ def generate_bars(
     bar_count: int = 8,
     api_key: str | None = None,
 ) -> dict[str, Any]:
-    """Generate 3 bar/hook options from keywords (live Gemini or offline helper)."""
     key = resolve_gemini_api_key(api_key)
     model = resolve_gemini_model()
     prompt = build_bars_prompt(keywords=keywords, style=style, mood=mood, bar_count=bar_count)
     if not key:
-        return {
-            "mode": "offline",
-            "model": "offline-helper",
-            "text": _offline_bars(keywords, style, mood, bar_count),
-            "prompt": prompt,
-        }
+        return {"mode": "offline", "model": "offline-helper", "text": _offline_bars(keywords, style, mood, bar_count), "prompt": prompt}
     text = _call_gemini_text(prompt, api_key=key, model=model)
     return {"mode": "live", "model": model, "text": text, "prompt": prompt}
 
@@ -351,17 +431,11 @@ def finish_bar(
     keywords: list[str] | None = None,
     api_key: str | None = None,
 ) -> dict[str, Any]:
-    """Generate 3 punchline continuations for a setup line."""
     key = resolve_gemini_api_key(api_key)
     model = resolve_gemini_model()
     prompt = build_finish_bar_prompt(setup_line=setup_line, style=style, keywords=keywords)
     if not key:
-        return {
-            "mode": "offline",
-            "model": "offline-helper",
-            "text": _offline_finish_bar(setup_line, style),
-            "prompt": prompt,
-        }
+        return {"mode": "offline", "model": "offline-helper", "text": _offline_finish_bar(setup_line, style), "prompt": prompt}
     text = _call_gemini_text(prompt, api_key=key, model=model)
     return {"mode": "live", "model": model, "text": text, "prompt": prompt}
 
@@ -372,16 +446,27 @@ def generate_rhyme_bank(
     style: str,
     api_key: str | None = None,
 ) -> dict[str, Any]:
-    """Generate perfect, multi-syllable, and slant rhymes for a target word."""
     key = resolve_gemini_api_key(api_key)
     model = resolve_gemini_model()
     prompt = build_rhyme_bank_prompt(word=word, style=style)
     if not key:
-        return {
-            "mode": "offline",
-            "model": "offline-helper",
-            "text": _offline_rhyme_bank(word, style),
-            "prompt": prompt,
-        }
+        return {"mode": "offline", "model": "offline-helper", "text": _offline_rhyme_bank(word, style), "prompt": prompt}
+    text = _call_gemini_text(prompt, api_key=key, model=model)
+    return {"mode": "live", "model": model, "text": text, "prompt": prompt}
+
+
+def polish_draft(
+    *,
+    draft_text: str,
+    style: str,
+    mood: str,
+    api_key: str | None = None,
+) -> dict[str, Any]:
+    """Tighten a rough freestyle/notes draft while preserving the artist's voice."""
+    key = resolve_gemini_api_key(api_key)
+    model = resolve_gemini_model()
+    prompt = build_polish_draft_prompt(draft_text=draft_text, style=style, mood=mood)
+    if not key:
+        return {"mode": "offline", "model": "offline-helper", "text": _offline_polish_draft(draft_text, style), "prompt": prompt}
     text = _call_gemini_text(prompt, api_key=key, model=model)
     return {"mode": "live", "model": model, "text": text, "prompt": prompt}

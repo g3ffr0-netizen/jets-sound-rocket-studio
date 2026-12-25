@@ -1,4 +1,4 @@
-"""Unit and Streamlit AppTest suite for Jet's Sound Rocket Studio."""
+"""Unit and Streamlit AppTest suite for Jet's Sound Rocket Studio v2."""
 
 from __future__ import annotations
 
@@ -14,15 +14,19 @@ from studio.beat_engine import DRUM_PRESETS, KEY_ROOT_MIDI, MELODY_PRESETS, beat
 from studio.focus_zone import binaural_zone_html
 from studio.lyric_engine import (
     DEFAULT_GEMINI_MODEL,
+    analyze_rhyme_scheme,
     build_bars_prompt,
     build_finish_bar_prompt,
+    build_polish_draft_prompt,
     build_rhyme_bank_prompt,
     count_syllables_rough,
     extract_clean_bars,
     finish_bar,
+    format_song_sheet,
     generate_bars,
     generate_rhyme_bank,
     parse_keywords,
+    polish_draft,
 )
 from studio.vocal_booth import encode_audio_b64, vocal_fx_player_html
 
@@ -31,9 +35,12 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 
 class TestBeatAndAudioHtml(unittest.TestCase):
     def test_presets_have_valid_16_step_patterns(self) -> None:
-        self.assertGreaterEqual(len(DRUM_PRESETS), 5)
-        self.assertGreaterEqual(len(MELODY_PRESETS), 4)
-        self.assertGreaterEqual(len(KEY_ROOT_MIDI), 4)
+        self.assertGreaterEqual(len(DRUM_PRESETS), 7)
+        self.assertGreaterEqual(len(MELODY_PRESETS), 5)
+        self.assertIn("Sydney / Melb Grime 140", DRUM_PRESETS)
+        self.assertIn("West Coast G-Funk", DRUM_PRESETS)
+        self.assertIn("G-Funk High Whistle", MELODY_PRESETS)
+        self.assertGreaterEqual(len(KEY_ROOT_MIDI), 5)
 
         for name, preset in DRUM_PRESETS.items():
             self.assertGreaterEqual(preset["bpm"], 65, name)
@@ -49,15 +56,31 @@ class TestBeatAndAudioHtml(unittest.TestCase):
         samples = [
             ("beat_full", beat_studio_html(compact=False)),
             ("beat_compact", beat_studio_html(compact=True)),
-            ("vocal_fx", vocal_fx_player_html(wav_b64=encode_audio_b64(b"RIFFdemo"), take_label="Take 1", bpm=142)),
+            (
+                "vocal_fx",
+                vocal_fx_player_html(
+                    wav_b64=encode_audio_b64(b"RIFFdemo"),
+                    take_label="Take 1",
+                    bpm=142,
+                    custom_beat_b64=encode_audio_b64(b"BEAT"),
+                    custom_beat_name="midnight.mp3",
+                ),
+            ),
             ("focus_zone", binaural_zone_html()),
         ]
         for label, html in samples:
             self.assertNotRegex(html, r"https?://", f"{label} must have zero external URLs/CDNs")
-            # Strip serialized JSON config before checking for leaked template braces
             stripped = re.sub(r"const CFG = .*?;", "const CFG = {};", html)
             self.assertNotIn("{{", stripped, f"{label} has unescaped double open braces")
             self.assertNotIn("}}", stripped, f"{label} has unescaped double close braces")
+
+        # Verify v2 Pro capabilities exist in rendered HTML
+        self.assertIn("bounceBeatLoopWav", samples[0][1])
+        self.assertIn("btnDropDrums", samples[0][1])
+        self.assertIn("bounceMasterMixWav", samples[2][1])
+        self.assertIn("chkDouble", samples[2][1])
+        self.assertIn("nudgeSlider", samples[2][1])
+        self.assertIn("flashWord", samples[3][1])
 
     def test_html_script_injection_escaping(self) -> None:
         evil = "</script><script>alert(1)</script>"
@@ -65,7 +88,7 @@ class TestBeatAndAudioHtml(unittest.TestCase):
         self.assertNotIn("</script><script>", beat_html)
         self.assertIn("\\u003c/script\\u003e", beat_html)
 
-        fx_html = vocal_fx_player_html(wav_b64="AAAA", take_label=evil, bpm=120)
+        fx_html = vocal_fx_player_html(wav_b64="AAAA", take_label=evil, custom_beat_name=evil, bpm=120)
         self.assertNotIn("</script><script>", fx_html)
         self.assertIn("\\u003c/script\\u003e", fx_html)
 
@@ -74,10 +97,26 @@ class TestLyricEngine(unittest.TestCase):
     def test_default_model_is_gemini_3_5_flash_lite(self) -> None:
         self.assertEqual(DEFAULT_GEMINI_MODEL, "gemini-3.5-flash-lite")
 
-    def test_keyword_parsing_and_syllables(self) -> None:
+    def test_keyword_parsing_syllables_and_rhyme_radar(self) -> None:
         kws = parse_keywords("midnight, rocket; stage\nmidnight,  coast ")
         self.assertEqual(kws, ["midnight", "rocket", "stage", "coast"])
         self.assertGreaterEqual(count_syllables_rough("Sound Rocket climbing straight into the night"), 9)
+
+        radar = analyze_rhyme_scheme(
+            "Headphones tight when the bass hits the floor\n"
+            "Came from the coast, kickin' down the door\n"
+            "Count four beats 'til I step in the light\n"
+            "Sound Rocket climbing straight into the night"
+        )
+        self.assertEqual(len(radar), 4)
+        self.assertEqual(radar[0]["tag"], radar[1]["tag"])
+        self.assertEqual(radar[2]["tag"], radar[3]["tag"])
+        self.assertNotEqual(radar[0]["tag"], radar[2]["tag"])
+
+        sheet = format_song_sheet("Midnight Rocket", {"Hook": "Lift off", "Verse 1": "Line one"})
+        self.assertIn("# Midnight Rocket", sheet)
+        self.assertIn("[Hook]", sheet)
+        self.assertIn("[Verse 1]", sheet)
 
     def test_prompt_builders(self) -> None:
         p1 = build_bars_prompt(["rocket", "stage"], "Cinematic Opera-Rap", "Dark & Cinematic", 8)
@@ -91,6 +130,10 @@ class TestLyricEngine(unittest.TestCase):
         p3 = build_rhyme_bank_prompt("symphony", "90s Boom Bap")
         self.assertIn("symphony", p3)
         self.assertIn("Multi-Syllable", p3)
+
+        p4 = build_polish_draft_prompt("rough notes on my phone\nready for the stage", "Sydney / Melb Grime 140", "Raw & Gritty")
+        self.assertIn("Tightened Original", p4)
+        self.assertIn("Studio Flip", p4)
 
     def test_offline_fallbacks_work_without_api_key(self) -> None:
         with patch.dict(os.environ, {"GEMINI_API_KEY": "", "GOOGLE_API_KEY": ""}, clear=False):
@@ -112,6 +155,10 @@ class TestLyricEngine(unittest.TestCase):
             r3 = generate_rhyme_bank(word="rocket", style="90s Boom Bap")
             self.assertEqual(r3["mode"], "offline")
             self.assertIn("Multi-Syllable", r3["text"])
+
+            r4 = polish_draft(draft_text="stepped in the booth\nmade the room shake", style="Trap 808", mood="Raw & Gritty")
+            self.assertEqual(r4["mode"], "offline")
+            self.assertIn("Tightened Original", r4["text"])
 
 
 class TestToneAndPackaging(unittest.TestCase):
@@ -153,13 +200,11 @@ class TestStreamlitApp(unittest.TestCase):
             self.assertFalse(at.exception)
             self.assertEqual(len(at.tabs), 0, "Tabs must stay hidden behind Studio Pass gate")
 
-            # Wrong pass stays locked
             at.text_input[0].set_value("WRONG")
             at.button[0].click().run()
             self.assertEqual(len(at.tabs), 0)
             self.assertTrue(len(at.error) >= 1)
 
-            # Correct pass unlocks studio
             at.text_input[0].set_value("JET2027")
             at.button[0].click().run()
             self.assertFalse(at.exception)

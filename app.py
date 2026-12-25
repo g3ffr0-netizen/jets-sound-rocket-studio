@@ -1,4 +1,4 @@
-"""Jet's Sound Rocket Studio — Beat Lab, AI Bars & Rhymes, Vocal Booth & Studio Zone."""
+"""Jet's Sound Rocket Studio v2 — Beat Lab Pro, AI Bars & Song Builder, Pro Vocal FX & Master Bounce."""
 
 from __future__ import annotations
 
@@ -15,13 +15,17 @@ from studio.focus_zone import binaural_zone_html
 from studio.lyric_engine import (
     DEFAULT_GEMINI_MODEL,
     MOOD_OPTIONS,
+    SONG_SECTIONS,
     STYLE_OPTIONS,
+    analyze_rhyme_scheme,
     count_syllables_rough,
     extract_clean_bars,
     finish_bar,
+    format_song_sheet,
     generate_bars,
     generate_rhyme_bank,
     parse_keywords,
+    polish_draft,
     resolve_gemini_api_key,
     resolve_gemini_model,
 )
@@ -54,12 +58,22 @@ def _init_session_state() -> None:
         "melody_dna": "Dark Operatic Strings",
         "studio_key": "C Minor",
         "studio_bpm": 142,
+        "song_title": "Sound Rocket Session 01",
+        "active_section": "Verse 1",
+        "song_sections": {
+            "Hook": "",
+            "Verse 1": DEFAULT_TELEPROMPTER,
+            "Verse 2": "",
+            "Bridge / Outro": "",
+        },
         "teleprompter_text": DEFAULT_TELEPROMPTER,
         "ai_output": "",
         "ai_mode_label": "",
         "takes": [],
         "selected_take_idx": 0,
         "last_audio_digest": "",
+        "custom_beat_b64": "",
+        "custom_beat_name": "",
     }
     for k, v in defaults.items():
         if k not in st.session_state:
@@ -73,7 +87,7 @@ def _render_studio_pass_gate(required_pass: str) -> bool:
     if st.session_state.get("studio_unlocked"):
         return True
 
-    st.title("Jet's Sound Rocket Studio")
+    st.title("🚀 Jet's Sound Rocket Studio")
     st.caption("Private studio session · Enter your pass code to unlock the console.")
 
     with st.container(border=True):
@@ -90,7 +104,7 @@ def _render_studio_pass_gate(required_pass: str) -> bool:
                 st.session_state["studio_unlocked"] = True
                 st.rerun()
             else:
-                st.error("Wrong studio pass code. Check your invite message and try again.")
+                st.error("Wrong studio pass code. Check your message and try again.")
     return False
 
 
@@ -115,7 +129,7 @@ gemini_model = resolve_gemini_model()
 # ---------------------------------------------------------------------------
 with st.sidebar:
     st.subheader("🚀 Sound Rocket Console")
-    st.caption("Mix genre DNA, flip keywords into bars, and lay vocal takes from phone or laptop.")
+    st.caption("Mix genre DNA, flip keywords into bars, lay vocal takes, and bounce master .WAV mixes.")
 
     with st.container(border=True):
         st.markdown("**Session DNA**")
@@ -133,7 +147,7 @@ with st.sidebar:
             "Melody / Bass DNA",
             list(MELODY_PRESETS.keys()),
             index=list(MELODY_PRESETS.keys()).index(st.session_state["melody_dna"]),
-            help="Swap chords and 808 glides independently from your drums.",
+            help="Swap chords, synths, and 808 glides independently from your drums.",
         )
         st.session_state["melody_dna"] = melody_choice
 
@@ -149,7 +163,7 @@ with st.sidebar:
             min_value=65,
             max_value=165,
             value=int(st.session_state["studio_bpm"]),
-            help="Syncs Beat Lab tempo, teleprompter pace, and Vocal Booth slap delay.",
+            help="Syncs Beat Lab tempo, teleprompter pulse, and Vocal Booth slap delay.",
         )
         st.session_state["studio_bpm"] = int(bpm_val)
 
@@ -180,11 +194,11 @@ st.caption(
 )
 
 tab_beat, tab_bars, tab_booth = st.tabs(
-    ["🎛️ Beat Lab", "✍️ Bars & Rhymes", "🎙️ Booth & Zone"]
+    ["🎛️ Beat Lab", "✍️ Bars & Song Builder", "🎙️ Vocal Booth & Zone"]
 )
 
 # ===========================================================================
-# TAB 1: GENRE-DNA BEAT LAB & TELEPROMPTER
+# TAB 1: GENRE-DNA BEAT LAB PRO, DROP FX & 8-BAR WAV EXPORT
 # ===========================================================================
 with tab_beat:
     col_a, col_b, col_c = st.columns([2, 2, 1], vertical_alignment="bottom")
@@ -224,21 +238,21 @@ with tab_beat:
     )
     st.iframe(
         beat_html,
-        height=760,
-        alt="Genre-DNA Web Audio Beat Mixer, 16-step sequencer, live visualizer, and BPM teleprompter",
+        height=835,
+        alt="Genre-DNA Beat Mixer Pro with 808 Grit, Live Drop FX, 8-Bar WAV Export, 16-step sequencer, and BPM teleprompter",
     )
 
 # ===========================================================================
-# TAB 2: KEYWORD-TO-BARS AI LYRIC CO-WRITER & MULTISYLLABIC RHYME LAB
+# TAB 2: AI LYRIC CO-WRITER, FREESTYLE POLISHER, SONG BUILDER & RHYME RADAR
 # ===========================================================================
 with tab_bars:
-    left_col, right_col = st.columns([1.15, 1.0], gap="large")
+    left_col, right_col = st.columns([1.12, 1.0], gap="large")
 
     with left_col:
         st.subheader("AI Lyric Co-Writer")
         writer_mode = st.segmented_control(
             "Co-writer mode",
-            ["Keywords → 3 Options", "Finish My Bar", "Rhyme Bank"],
+            ["Keywords → 3 Options", "Finish My Bar", "Polish Freestyle", "Rhyme Bank"],
             default="Keywords → 3 Options",
             label_visibility="collapsed",
         )
@@ -255,16 +269,8 @@ with tab_bars:
                     "Drop 3–6 keywords (comma-separated)",
                     placeholder="e.g., midnight, rocket, stage, coast, thunder",
                 )
-                bar_count = st.segmented_control(
-                    "Bars per option",
-                    [4, 8, 12, 16],
-                    default=8,
-                )
-                go_bars = st.form_submit_button(
-                    "Generate 3 bar options",
-                    type="primary",
-                    width="stretch",
-                )
+                bar_count = st.segmented_control("Bars per option", [4, 8, 12, 16], default=8)
+                go_bars = st.form_submit_button("Generate 3 bar options", type="primary", width="stretch")
             if go_bars:
                 kws = parse_keywords(raw_kw)
                 try:
@@ -277,9 +283,7 @@ with tab_bars:
                             api_key=gemini_key or None,
                         )
                     st.session_state["ai_output"] = res["text"]
-                    st.session_state["ai_mode_label"] = (
-                        f"Keywords → Bars ({res['model']})"
-                    )
+                    st.session_state["ai_mode_label"] = f"Keywords → Bars ({res['model']})"
                 except Exception as exc:
                     st.error(f"Lyric generator hit a snag: {exc}")
 
@@ -293,11 +297,7 @@ with tab_bars:
                     "Optional keywords to hit (comma-separated)",
                     placeholder="e.g., crown, rocket, silence",
                 )
-                go_finish = st.form_submit_button(
-                    "Give me 3 punchlines",
-                    type="primary",
-                    width="stretch",
-                )
+                go_finish = st.form_submit_button("Give me 3 punchlines", type="primary", width="stretch")
             if go_finish:
                 if not setup_line.strip():
                     st.warning("Type one setup bar first so the engine can match your syllable pocket.")
@@ -311,11 +311,34 @@ with tab_bars:
                                 api_key=gemini_key or None,
                             )
                         st.session_state["ai_output"] = res["text"]
-                        st.session_state["ai_mode_label"] = (
-                            f"Finish My Bar ({res['model']})"
-                        )
+                        st.session_state["ai_mode_label"] = f"Finish My Bar ({res['model']})"
                     except Exception as exc:
                         st.error(f"Finish-bar helper hit a snag: {exc}")
+
+        elif writer_mode == "Polish Freestyle":
+            with st.form("polish_draft_form"):
+                raw_draft = st.text_area(
+                    "Paste rough iPhone notes or voice-to-text freestyle",
+                    height=130,
+                    placeholder="Paste messy rough lines here — keeps your story and voice while tightening cadence and rhymes.",
+                )
+                go_polish = st.form_submit_button("Tighten cadence & rhymes", type="primary", width="stretch")
+            if go_polish:
+                if not raw_draft.strip():
+                    st.warning("Paste a few rough lines first to polish.")
+                else:
+                    try:
+                        with st.spinner("Tightening flow while keeping your exact voice..."):
+                            res = polish_draft(
+                                draft_text=raw_draft,
+                                style=lyric_style,
+                                mood=lyric_mood,
+                                api_key=gemini_key or None,
+                            )
+                        st.session_state["ai_output"] = res["text"]
+                        st.session_state["ai_mode_label"] = f"Polish Freestyle ({res['model']})"
+                    except Exception as exc:
+                        st.error(f"Freestyle polisher hit a snag: {exc}")
 
         else:
             with st.form("rhyme_bank_form"):
@@ -323,11 +346,7 @@ with tab_bars:
                     "Word or end-phrase to rhyme",
                     placeholder="e.g., sound rocket, spotlight, symphony, midnight",
                 )
-                go_rhyme = st.form_submit_button(
-                    "Build multisyllabic rhyme bank",
-                    type="primary",
-                    width="stretch",
-                )
+                go_rhyme = st.form_submit_button("Build multisyllabic rhyme bank", type="primary", width="stretch")
             if go_rhyme:
                 try:
                     with st.spinner("Pulling perfect, multi-syllable, and slant rhymes..."):
@@ -347,86 +366,147 @@ with tab_bars:
                 st.markdown(st.session_state["ai_output"])
 
                 send_c1, send_c2, send_c3 = st.columns(3)
+                target_sec = st.session_state["active_section"]
                 with send_c1:
-                    if st.button("Load Option 1 → Booth", width="stretch"):
-                        st.session_state["teleprompter_text"] = extract_clean_bars(
-                            st.session_state["ai_output"], 1
-                        )
-                        st.toast("Option 1 loaded into the Booth Teleprompter!")
+                    if st.button(f"Load Opt 1 → {target_sec}", width="stretch"):
+                        bars = extract_clean_bars(st.session_state["ai_output"], 1)
+                        st.session_state["song_sections"][target_sec] = bars
+                        st.session_state["teleprompter_text"] = bars
+                        st.toast(f"Option 1 loaded into {target_sec} & Teleprompter!")
                         st.rerun()
                 with send_c2:
-                    if st.button("Load Option 2 → Booth", width="stretch"):
-                        st.session_state["teleprompter_text"] = extract_clean_bars(
-                            st.session_state["ai_output"], 2
-                        )
-                        st.toast("Option 2 loaded into the Booth Teleprompter!")
+                    if st.button(f"Load Opt 2 → {target_sec}", width="stretch"):
+                        bars = extract_clean_bars(st.session_state["ai_output"], 2)
+                        st.session_state["song_sections"][target_sec] = bars
+                        st.session_state["teleprompter_text"] = bars
+                        st.toast(f"Option 2 loaded into {target_sec} & Teleprompter!")
                         st.rerun()
                 with send_c3:
-                    if st.button("Load Option 3 → Booth", width="stretch"):
-                        st.session_state["teleprompter_text"] = extract_clean_bars(
-                            st.session_state["ai_output"], 3
-                        )
-                        st.toast("Option 3 loaded into the Booth Teleprompter!")
+                    if st.button(f"Load Opt 3 → {target_sec}", width="stretch"):
+                        bars = extract_clean_bars(st.session_state["ai_output"], 3)
+                        st.session_state["song_sections"][target_sec] = bars
+                        st.session_state["teleprompter_text"] = bars
+                        st.toast(f"Option 3 loaded into {target_sec} & Teleprompter!")
                         st.rerun()
 
     with right_col:
-        st.subheader("Active Verse Pad & Booth Teleprompter")
-        st.caption("Edit your bars here — anything saved here auto-scrolls in Beat Lab and the Vocal Booth.")
+        st.subheader("Song Builder & Rhyme Radar")
+        title_val = st.text_input(
+            "Track title",
+            value=st.session_state["song_title"],
+            key="track_title_input",
+        )
+        st.session_state["song_title"] = title_val
 
-        edited_verse = st.text_area(
-            "Active verse / hook lines",
-            value=st.session_state["teleprompter_text"],
-            height=290,
-            key="verse_pad_editor",
+        sec_choice = st.segmented_control(
+            "Song section",
+            SONG_SECTIONS,
+            default=st.session_state["active_section"],
             label_visibility="collapsed",
         )
+        if sec_choice and sec_choice != st.session_state["active_section"]:
+            st.session_state["active_section"] = sec_choice
+            st.rerun()
 
-        # Live syllable-per-bar cadence preview
-        active_lines = [ln.strip() for ln in edited_verse.splitlines() if ln.strip()]
+        cur_sec = st.session_state["active_section"]
+        cur_text = st.session_state["song_sections"].get(cur_sec, "")
+        edited_sec = st.text_area(
+            f"{cur_sec} bars",
+            value=cur_text,
+            height=225,
+            key=f"section_editor_{cur_sec}",
+            placeholder=f"Write or drop AI bars for {cur_sec} here (one bar per line)...",
+        )
+        st.session_state["song_sections"][cur_sec] = edited_sec
+
+        active_lines = [ln.strip() for ln in edited_sec.splitlines() if ln.strip()]
         if active_lines:
             avg_syl = sum(count_syllables_rough(ln) for ln in active_lines) / len(active_lines)
             st.caption(
-                f"**{len(active_lines)} bars** loaded · avg **~{avg_syl:.1f} syllables/bar** "
-                f"(sweet spot: 10–14 for Boom Bap/Drill, 8–12 for hooks)"
+                f"**{cur_sec}:** {len(active_lines)} bars · avg **~{avg_syl:.1f} syllables/bar** "
+                f"(sweet spot: 10–14 Drill/Boom Bap, 8–12 Hook)"
             )
 
-        pad_c1, pad_c2 = st.columns(2)
+        pad_c1, pad_c2, pad_c3 = st.columns(3)
         with pad_c1:
-            if st.button("🚀 Send to Booth Teleprompter", type="primary", width="stretch"):
-                st.session_state["teleprompter_text"] = edited_verse.strip() or DEFAULT_TELEPROMPTER
-                st.success("Synced to Beat Lab & Vocal Booth teleprompter.")
+            if st.button(f"Send {cur_sec} → Booth", type="primary", width="stretch"):
+                st.session_state["teleprompter_text"] = edited_sec.strip() or DEFAULT_TELEPROMPTER
+                st.toast(f"{cur_sec} synced to Booth Teleprompter!")
         with pad_c2:
+            if st.button("Send Full Song → Booth", width="stretch"):
+                full_sheet = format_song_sheet(st.session_state["song_title"], st.session_state["song_sections"])
+                st.session_state["teleprompter_text"] = full_sheet
+                st.toast("Full song loaded onto Booth Teleprompter!")
+        with pad_c3:
+            full_sheet_dl = format_song_sheet(st.session_state["song_title"], st.session_state["song_sections"])
             st.download_button(
-                "Download lyrics (.txt)",
-                data=(edited_verse or "").encode("utf-8"),
-                file_name="jets_sound_rocket_bars.txt",
+                "Song sheet (.txt)",
+                data=full_sheet_dl.encode("utf-8"),
+                file_name="jets_sound_rocket_song_sheet.txt",
                 mime="text/plain",
                 width="stretch",
             )
 
+        if active_lines:
+            with st.expander("Rhyme & Cadence Radar (end-rhyme scheme + syllables)", expanded=False):
+                scheme_rows = analyze_rhyme_scheme(edited_sec)
+                radar_lines = [
+                    f"`[{r['tag']}]` `({r['syllables']:02d} syl)` {r['line']}"
+                    for r in scheme_rows
+                ]
+                st.markdown("  \n".join(radar_lines))
+
 # ===========================================================================
-# TAB 3: VOCAL BOOTH, TAKE BIN, STUDIO FX RACK & FOCUS ZONE
+# TAB 3: VOCAL BOOTH PRO, CUSTOM BEAT IMPORT, MASTER MIX BOUNCE & STUDIO ZONE
 # ===========================================================================
 with tab_booth:
-    st.subheader("🎙️ Vocal Booth")
+    st.subheader("🎙️ Vocal Booth & Master Bounce")
     st.caption(
-        "Pop AirPods or headphones on (or flip the iPhone side Silent switch off). "
-        "Rehearse with the beat + teleprompter, hit Record to capture clean vocals, then mix your vocal straight over the beat in the FX Rack below."
+        "Pop AirPods or headphones on (or flick the iPhone side Silent switch off). "
+        "Rehearse over the Beat Lab groove or import your own .mp3/.wav beat, record clean vocals, "
+        "dial in Opera Hall Reverb + Stereo Doubler, and bounce a finished **Master Mix (.WAV)**."
     )
 
-    booth_beat_html = beat_studio_html(
-        default_drum=st.session_state["drum_dna"],
-        default_melody=st.session_state["melody_dna"],
-        default_key=st.session_state["studio_key"],
-        default_bpm=st.session_state["studio_bpm"],
-        teleprompter_text=st.session_state["teleprompter_text"],
-        compact=True,
+    beat_mode = st.segmented_control(
+        "Backing beat source",
+        ["Active Beat Lab Groove", "Upload Custom Beat (.mp3 / .wav)"],
+        default="Active Beat Lab Groove",
+        label_visibility="collapsed",
     )
-    st.iframe(
-        booth_beat_html,
-        height=445,
-        alt="Compact backing beat player and BPM-synced vocal booth teleprompter",
-    )
+
+    if beat_mode == "Upload Custom Beat (.mp3 / .wav)":
+        with st.container(border=True):
+            up_beat = st.file_uploader(
+                "Drop any producer beat from your iPhone Files or laptop",
+                type=["mp3", "wav", "m4a", "ogg"],
+                help="Decoded locally in your browser so you can mix your FX vocal right over your own beat and bounce the master .WAV.",
+            )
+            if up_beat is not None:
+                beat_bytes = up_beat.getvalue()
+                st.session_state["custom_beat_b64"] = encode_audio_b64(beat_bytes)
+                st.session_state["custom_beat_name"] = up_beat.name
+                st.audio(beat_bytes)
+                st.success(f"Loaded custom beat: **{up_beat.name}** — it's wired into your Studio FX Rack & Master Bounce below.")
+            elif st.session_state["custom_beat_name"]:
+                st.info(f"Active custom beat: **{st.session_state['custom_beat_name']}**")
+                if st.button("Clear custom beat"):
+                    st.session_state["custom_beat_b64"] = ""
+                    st.session_state["custom_beat_name"] = ""
+                    st.rerun()
+    else:
+        booth_beat_html = beat_studio_html(
+            default_drum=st.session_state["drum_dna"],
+            default_melody=st.session_state["melody_dna"],
+            default_key=st.session_state["studio_key"],
+            default_bpm=st.session_state["studio_bpm"],
+            teleprompter_text=st.session_state["teleprompter_text"],
+            compact=True,
+        )
+        st.iframe(
+            booth_beat_html,
+            height=455,
+            alt="Compact backing beat player and BPM-synced vocal booth teleprompter",
+        )
 
     with st.container(border=True):
         rec_col, label_col = st.columns([2, 1], vertical_alignment="bottom")
@@ -435,7 +515,7 @@ with tab_booth:
                 "Record vocal take (44.1 kHz studio WAV)",
                 sample_rate=44100,
                 key="vocal_mic_input",
-                help="Uses your device microphone directly in the browser for clean WAV capture.",
+                help="Uses your iPhone or desktop microphone directly over HTTPS for clean 44.1 kHz WAV capture.",
             )
         with label_col:
             custom_take_name = st.text_input(
@@ -449,7 +529,9 @@ with tab_booth:
             digest = hashlib.sha256(raw_wav).hexdigest()[:16]
             if raw_wav and digest != st.session_state["last_audio_digest"]:
                 take_num = len(st.session_state["takes"]) + 1
-                label = custom_take_name.strip() or f"Take {take_num} ({st.session_state['drum_dna']} · {st.session_state['studio_bpm']} BPM)"
+                label = custom_take_name.strip() or (
+                    f"Take {take_num} ({st.session_state['drum_dna']} · {st.session_state['studio_bpm']} BPM)"
+                )
                 st.session_state["takes"].append(
                     {
                         "label": label,
@@ -462,15 +544,15 @@ with tab_booth:
                 st.session_state["last_audio_digest"] = digest
                 st.toast(f"Saved {label} to your Take Bin!")
 
-    # Take Bin & Web Audio Studio FX Player
+    # Take Bin & Pro Vocal FX Rack + Master WAV Bounce
     takes = st.session_state["takes"]
     if takes:
-        st.subheader("Take Bin & Studio FX Rack")
+        st.subheader("Take Bin, Pro Vocal FX & Master Bounce")
         take_labels = [f"{i + 1}. {t['label']} ({t['time']})" for i, t in enumerate(takes)]
         sel_col, dl_col, clear_col = st.columns([2.2, 1, 0.8], vertical_alignment="bottom")
         with sel_col:
             chosen_idx = st.selectbox(
-                "Select take to A/B & mix",
+                "Select take to A/B, mix & bounce",
                 range(len(takes)),
                 index=min(st.session_state["selected_take_idx"], len(takes) - 1),
                 format_func=lambda idx: take_labels[idx],
@@ -478,11 +560,11 @@ with tab_booth:
             st.session_state["selected_take_idx"] = chosen_idx
 
         active_take = takes[chosen_idx]
-        safe_fname = f"jet_sound_rocket_take_{chosen_idx + 1}.wav"
+        safe_fname = f"jet_sound_rocket_take_{chosen_idx + 1}_raw.wav"
 
         with dl_col:
             st.download_button(
-                "Download raw .wav",
+                "Raw vocal (.wav)",
                 data=active_take["wav_bytes"],
                 file_name=safe_fname,
                 mime="audio/wav",
@@ -495,6 +577,7 @@ with tab_booth:
                 st.session_state["last_audio_digest"] = ""
                 st.rerun()
 
+        use_custom = beat_mode == "Upload Custom Beat (.mp3 / .wav)" and bool(st.session_state["custom_beat_b64"])
         fx_html = vocal_fx_player_html(
             wav_b64=encode_audio_b64(active_take["wav_bytes"]),
             take_label=active_take["label"],
@@ -502,23 +585,27 @@ with tab_booth:
             drum_dna=st.session_state["drum_dna"],
             melody_dna=st.session_state["melody_dna"],
             key_name=st.session_state["studio_key"],
+            custom_beat_b64=st.session_state["custom_beat_b64"] if use_custom else "",
+            custom_beat_name=st.session_state["custom_beat_name"] if use_custom else "",
         )
         st.iframe(
             fx_html,
-            height=330,
-            alt="Web Audio Studio Vocal FX Rack with Reverb, Opera Hall, BPM Delay, Clarity EQ, and Beat Mix",
+            height=385,
+            alt="Pro Vocal FX Rack with Opera Hall Reverb, Stereo Doubler, Radio FX, Pocket Nudge, and 1-Click Master Mix WAV Bounce",
         )
     else:
         st.info(
-            "No takes recorded yet. Put on headphones, hit Play on the beat deck above, and press the mic button to save Take 1.",
-            title="Take Bin ready",
+            "No takes recorded yet. Put on AirPods/headphones, rehearsing with the beat deck above, and press the mic button to save Take 1.",
+            title="Take Bin & Master Bounce ready",
         )
 
     st.divider()
-    st.subheader("🎧 Studio Lock-In Zone")
-    st.caption("Dial in stereo binaural focus tones, warm brown noise, vinyl crackle, and a 15-minute beat-and-bars sprint.")
+    st.subheader("🎧 Studio Lock-In Zone & Freestyle Drill")
+    st.caption(
+        "Stereo binaural focus tones, warm brown noise, vinyl crackle, Freestyle Word Flash warm-up, and a 15-minute sprint timer."
+    )
     st.iframe(
         binaural_zone_html(),
-        height=350,
-        alt="Stereo Binaural Beats, Warm Brown Noise, Vinyl Crackle, and Studio Sprint Timer",
+        height=375,
+        alt="Stereo Binaural Beats, Warm Brown Noise, Freestyle Word Flash Drill, and Studio Sprint Timer",
     )

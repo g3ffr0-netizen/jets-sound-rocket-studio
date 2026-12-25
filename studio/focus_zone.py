@@ -1,10 +1,10 @@
-"""Studio Lock-In Zone: Stereo Binaural Beats, Warm Brown Noise, and Studio Sprint Timer."""
+"""Studio Lock-In Zone: Stereo Binaural Beats, Warm Brown Noise, Sprint Timer & Freestyle Word Flash."""
 
 from __future__ import annotations
 
 
 def binaural_zone_html() -> str:
-    """Return a zero-CDN stereo Web Audio Binaural Focus + Brown Noise + 15-Min Sprint deck."""
+    """Return a zero-CDN stereo Web Audio Binaural Focus + Sprint Timer + Freestyle Word Flash deck."""
     return """<!doctype html>
 <html lang="en">
 <head>
@@ -37,8 +37,8 @@ def binaural_zone_html() -> str:
     border-radius: 14px;
     padding: 14px;
     display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
-    gap: 14px;
+    grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
+    gap: 12px;
   }
   .card {
     background: rgba(11, 14, 20, 0.65);
@@ -75,8 +75,8 @@ def binaural_zone_html() -> str:
     background: var(--panel2);
     color: var(--text);
     border-radius: 9px;
-    padding: 8px 6px;
-    font-size: 12px;
+    padding: 8px 5px;
+    font-size: 11px;
     font-weight: 700;
     cursor: pointer;
     text-align: center;
@@ -92,11 +92,7 @@ def binaural_zone_html() -> str:
     font-weight: 500;
     margin-top: 2px;
   }
-  .slider-row {
-    display: flex;
-    flex-direction: column;
-    gap: 3px;
-  }
+  .slider-row { display: flex; flex-direction: column; gap: 3px; }
   .slider-meta {
     display: flex;
     justify-content: space-between;
@@ -110,48 +106,49 @@ def binaural_zone_html() -> str:
     background: var(--panel2);
     color: var(--text);
     border-radius: 9px;
-    padding: 9px 14px;
-    font-size: 13px;
+    padding: 9px 13px;
+    font-size: 12px;
     font-weight: 700;
     cursor: pointer;
+    touch-action: manipulation;
   }
   .btn-go {
     background: linear-gradient(135deg, #0891b2, #0e7490);
     border-color: #22d3ee;
   }
-  .btn-go.on {
+  .btn-purple {
+    background: linear-gradient(135deg, #7c3aed, #6d28d9);
+    border-color: #a78bfa;
+  }
+  .btn-go.on, .btn-purple.on {
     background: linear-gradient(135deg, #dc2626, #b91c1c);
     border-color: #ef4444;
   }
   .timer-display {
-    font-size: 40px;
+    font-size: 36px;
     font-weight: 800;
     text-align: center;
     letter-spacing: 0.04em;
     font-variant-numeric: tabular-nums;
     color: var(--orange);
-    padding: 6px 0;
+    padding: 4px 0;
   }
-  .sprint-goal {
+  .word-display {
+    font-size: 28px;
+    font-weight: 900;
     text-align: center;
-    font-size: 12px;
-    color: var(--muted);
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: #fde047;
+    background: #070a10;
+    border: 1px solid #263144;
+    border-radius: 10px;
+    padding: 18px 8px;
   }
-  .row-btns {
-    display: flex;
-    gap: 8px;
-    justify-content: center;
-    flex-wrap: wrap;
-  }
-  .mini {
-    padding: 6px 10px;
-    font-size: 11px;
-  }
-  .note {
-    font-size: 11px;
-    color: var(--muted);
-    line-height: 1.4;
-  }
+  .sprint-goal { text-align: center; font-size: 12px; color: var(--muted); }
+  .row-btns { display: flex; gap: 6px; justify-content: center; flex-wrap: wrap; }
+  .mini { padding: 6px 9px; font-size: 11px; }
+  .note { font-size: 11px; color: var(--muted); line-height: 1.4; }
 </style>
 </head>
 <body>
@@ -163,7 +160,7 @@ def binaural_zone_html() -> str:
     </div>
 
     <div class="modes">
-      <button class="mode-btn active" data-hz="14" type="button">14 Hz Beta<span>Write &amp; Lock In</span></button>
+      <button class="mode-btn active" data-hz="14" type="button">14 Hz Beta<span>Write &amp; Lock</span></button>
       <button class="mode-btn" data-hz="10" type="button">10 Hz Alpha<span>Flow State</span></button>
       <button class="mode-btn" data-hz="6" type="button">6 Hz Theta<span>Chill Unwind</span></button>
     </div>
@@ -182,7 +179,25 @@ def binaural_zone_html() -> str:
     </div>
 
     <button id="btnAudio" class="btn btn-go" type="button">Start Focus Soundscape</button>
-    <div class="note">Stereo headphones split the left/right carrier tones (200 Hz L vs 200+Hz R) cleanly. Keep volume comfortable.</div>
+    <div class="note">Stereo headphones split L/R carrier tones (200 Hz vs 200+Hz) cleanly.</div>
+  </div>
+
+  <div class="card">
+    <div class="head">
+      <div class="title">Freestyle Word Flash</div>
+      <div class="badge">Warm-Up Drill</div>
+    </div>
+
+    <div id="flashWord" class="word-display">SPOTLIGHT</div>
+    <div class="sprint-goal">Spit 1–2 bars hitting each word before it flips.</div>
+
+    <div class="row-btns">
+      <button class="btn mini" data-sec="4" type="button">Fast (4s)</button>
+      <button class="btn mini" data-sec="8" type="button">Pocket (8s)</button>
+      <button id="btnNextWord" class="btn mini" type="button">Next Word</button>
+    </div>
+
+    <button id="btnFlash" class="btn btn-purple" type="button">Start Word Flash</button>
   </div>
 
   <div class="card">
@@ -192,7 +207,7 @@ def binaural_zone_html() -> str:
     </div>
 
     <div id="clock" class="timer-display">15:00</div>
-    <div id="goalText" class="sprint-goal">Mission: dial in 1 beat loop and lay 8 fresh bars before the bell.</div>
+    <div id="goalText" class="sprint-goal">Mission: lock 1 beat loop + lay 8 fresh bars before the bell.</div>
 
     <div class="row-btns">
       <button class="btn mini" data-min="5" type="button">5m Warm-Up</button>
@@ -339,6 +354,50 @@ document.querySelectorAll(".mode-btn").forEach(btn => {
   });
 });
 
+// Freestyle Word Flash Drill
+const CUE_WORDS = [
+  "SPOTLIGHT", "GRAVITY", "MIDNIGHT", "CONCRETE", "ROCKET", "SYMPHONY",
+  "EMPIRE", "THUNDER", "STATIC", "HORIZON", "CROWN", "PHANTOM",
+  "VELOCITY", "COASTLINE", "MIRROR", "CURTAIN", "IGNITION", "DIAMOND",
+  "FREQUENCY", "SHADOW", "PRESSURE", "AFTERGLOW", "TITAN", "RESONANCE"
+];
+let flashSec = 8;
+let flashInterval = null;
+const flashEl = document.getElementById("flashWord");
+const btnFlash = document.getElementById("btnFlash");
+
+function pickNextWord() {
+  const cur = flashEl.textContent;
+  let next = cur;
+  while (next === cur) next = CUE_WORDS[Math.floor(Math.random() * CUE_WORDS.length)];
+  flashEl.textContent = next;
+}
+
+function stopFlash() {
+  if (flashInterval) clearInterval(flashInterval);
+  flashInterval = null;
+  btnFlash.textContent = "Start Word Flash";
+  btnFlash.classList.remove("on");
+}
+
+btnFlash.addEventListener("click", () => {
+  if (flashInterval) { stopFlash(); return; }
+  pickNextWord();
+  btnFlash.textContent = "Stop Word Flash (" + flashSec + "s)";
+  btnFlash.classList.add("on");
+  flashInterval = setInterval(pickNextWord, flashSec * 1000);
+});
+document.getElementById("btnNextWord").addEventListener("click", pickNextWord);
+document.querySelectorAll("[data-sec]").forEach(btn => {
+  btn.addEventListener("click", () => {
+    flashSec = Number(btn.dataset.sec || 8);
+    if (flashInterval) {
+      stopFlash();
+      btnFlash.click();
+    }
+  });
+});
+
 // Sprint Timer
 let totalSeconds = 15 * 60;
 let remaining = totalSeconds;
@@ -376,10 +435,7 @@ function stopTimer() {
 }
 
 btnStartTimer.addEventListener("click", () => {
-  if (timerInterval) {
-    stopTimer();
-    return;
-  }
+  if (timerInterval) { stopTimer(); return; }
   if (remaining <= 0) remaining = totalSeconds;
   btnStartTimer.textContent = "Pause Sprint";
   btnStartTimer.classList.add("on");
@@ -389,7 +445,7 @@ btnStartTimer.addEventListener("click", () => {
     if (remaining <= 0) {
       stopTimer();
       playBell();
-      goalEl.textContent = "Sprint complete! Bounce your take or lock in another 8 bars.";
+      goalEl.textContent = "Sprint complete! Bounce your master mix or lock in 8 more bars.";
     }
   }, 1000);
 });
@@ -397,7 +453,7 @@ btnStartTimer.addEventListener("click", () => {
 btnResetTimer.addEventListener("click", () => {
   stopTimer();
   remaining = totalSeconds;
-  goalEl.textContent = "Mission: dial in 1 beat loop and lay 8 fresh bars before the bell.";
+  goalEl.textContent = "Mission: lock 1 beat loop + lay 8 fresh bars before the bell.";
   renderClock();
 });
 

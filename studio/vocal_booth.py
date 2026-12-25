@@ -1,4 +1,4 @@
-"""Web Audio Studio Vocal FX Playback & Beat-Mix Chain (iOS Safari & zero-CDN ready)."""
+"""Web Audio Pro Vocal FX Rack, Custom Beat Import, Pocket Nudge, Stereo Doubler & 1-Click Master Mix WAV Bounce."""
 
 from __future__ import annotations
 
@@ -14,7 +14,7 @@ def _safe_json_for_script(payload: Any) -> str:
 
 
 def encode_audio_b64(raw_bytes: bytes) -> str:
-    """Base64-encode WAV audio bytes for safe browser Web Audio decoding."""
+    """Base64-encode audio bytes for safe browser Web Audio decoding."""
     return base64.b64encode(raw_bytes).decode("ascii")
 
 
@@ -26,8 +26,10 @@ def vocal_fx_player_html(
     drum_dna: str = "Aussie / UK Drill",
     melody_dna: str = "Dark Operatic Strings",
     key_name: str = "C Minor",
+    custom_beat_b64: str = "",
+    custom_beat_name: str = "",
 ) -> str:
-    """Return a zero-CDN Web Audio Vocal FX + Backing Beat Mix Player (iPhone Safari safe)."""
+    """Return a zero-CDN Pro Vocal FX + Beat Mix Player with OfflineAudioContext Master WAV Export."""
     drum = DRUM_PRESETS.get(drum_dna, DRUM_PRESETS["Aussie / UK Drill"])
     melody = MELODY_PRESETS.get(melody_dna, MELODY_PRESETS["Dark Operatic Strings"])
     root_midi = KEY_ROOT_MIDI.get(key_name, 48)
@@ -39,6 +41,8 @@ def vocal_fx_player_html(
         "drum": drum,
         "melody": melody,
         "rootMidi": root_midi,
+        "customBeatB64": custom_beat_b64 or "",
+        "customBeatName": str(custom_beat_name or ""),
     }
     cfg_json = _safe_json_for_script(cfg)
 
@@ -84,28 +88,16 @@ def vocal_fx_player_html(
     align-items: center;
     gap: 10px;
   }}
-  .title {{
-    font-size: 14px;
-    font-weight: 800;
-    letter-spacing: 0.02em;
-  }}
-  .sub {{
-    font-size: 12px;
-    color: var(--muted);
-  }}
-  .btn-row {{
-    display: flex;
-    flex-wrap: wrap;
-    gap: 8px;
-    align-items: center;
-  }}
+  .title {{ font-size: 14px; font-weight: 800; letter-spacing: 0.02em; }}
+  .sub {{ font-size: 12px; color: var(--muted); }}
+  .btn-row {{ display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }}
   .btn {{
     border: 1px solid var(--border);
     background: var(--panel2);
     color: var(--text);
     border-radius: 9px;
-    padding: 10px 15px;
-    font-size: 13px;
+    padding: 10px 14px;
+    font-size: 12px;
     font-weight: 700;
     cursor: pointer;
     touch-action: manipulation;
@@ -114,13 +106,17 @@ def vocal_fx_player_html(
     background: linear-gradient(135deg, var(--accent), #6d28d9);
     border-color: #8b5cf6;
   }}
-  .btn-play.playing {{
-    background: linear-gradient(135deg, #dc2626, #b91c1c);
-    border-color: #ef4444;
-  }}
   .btn-mix {{
     background: linear-gradient(135deg, #c2410c, #ea580c);
     border-color: #fb923c;
+  }}
+  .btn-bounce {{
+    background: linear-gradient(135deg, #059669, #047857);
+    border-color: #34d399;
+  }}
+  .btn.playing {{
+    background: linear-gradient(135deg, #dc2626, #b91c1c);
+    border-color: #ef4444;
   }}
   canvas#meter {{
     width: 100%;
@@ -132,7 +128,7 @@ def vocal_fx_player_html(
   }}
   .fx-grid {{
     display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+    grid-template-columns: repeat(auto-fit, minmax(155px, 1fr));
     gap: 10px;
   }}
   .knob-card {{
@@ -170,6 +166,11 @@ def vocal_fx_player_html(
     cursor: pointer;
   }}
   .check-pill input {{ accent-color: var(--orange); }}
+  .status-line {{
+    font-size: 11px;
+    color: #93c5fd;
+    min-height: 16px;
+  }}
 </style>
 </head>
 <body>
@@ -177,11 +178,12 @@ def vocal_fx_player_html(
   <div class="top">
     <div>
       <div id="takeTitle" class="title"></div>
-      <div class="sub">Audition solo or lay your FX vocal straight over your active beat</div>
+      <div id="beatSourceSub" class="sub"></div>
     </div>
     <div class="btn-row">
       <button id="btnPlayMix" class="btn btn-mix" type="button">Play Beat + Vocal</button>
       <button id="btnPlayFx" class="btn btn-play" type="button">Vocal Solo FX</button>
+      <button id="btnBounceMix" class="btn btn-bounce" type="button">Bounce Master Mix (.WAV)</button>
     </div>
   </div>
 
@@ -209,29 +211,44 @@ def vocal_fx_player_html(
     </div>
 
     <div class="knob-card">
-      <div class="knob-head"><span>Vocal Level</span><strong id="gainVal">105%</strong></div>
+      <div class="knob-head"><span>Vocal Tone &amp; Width</span><strong id="gainVal">105%</strong></div>
       <label class="check-pill">
         <input id="chkEq" type="checkbox" checked />
-        <span>Clarity EQ + Comp</span>
+        <span>Clarity EQ + Punch Comp</span>
+      </label>
+      <label class="check-pill">
+        <input id="chkDouble" type="checkbox" />
+        <span>Wide Hook Doubler</span>
+      </label>
+      <label class="check-pill">
+        <input id="chkRadio" type="checkbox" />
+        <span>Radio / Intro Filter</span>
       </label>
       <input id="gainSlider" type="range" min="40" max="160" value="105" />
     </div>
 
     <div class="knob-card">
-      <div class="knob-head"><span>Beat Bed Level</span><strong id="beatVal">60%</strong></div>
-      <div class="sub">Mixes under your vocal during Beat + Vocal playback</div>
-      <input id="beatSlider" type="range" min="0" max="100" value="60" />
+      <div class="knob-head"><span>Beat Bed &amp; Pocket Sync</span><strong id="beatVal">62%</strong></div>
+      <input id="beatSlider" type="range" min="0" max="100" value="62" />
+      <div class="knob-head"><span>Vocal Nudge (AirPods)</span><strong id="nudgeVal">0 ms</strong></div>
+      <input id="nudgeSlider" type="range" min="-250" max="250" step="10" value="0" />
     </div>
   </div>
+  <div id="statusLine" class="status-line"></div>
 </div>
 
 <script>
 const CFG = {cfg_json};
-document.getElementById("takeTitle").textContent = "Studio FX Rack · " + CFG.takeLabel;
+document.getElementById("takeTitle").textContent = "Pro Vocal FX Rack · " + CFG.takeLabel;
+document.getElementById("beatSourceSub").textContent = CFG.customBeatB64
+  ? ("Backing beat: Custom Upload (" + (CFG.customBeatName || "Uploaded Beat") + ") · Ready for Master Bounce")
+  : ("Backing beat: Active Beat Lab Groove (" + CFG.bpm + " BPM) · Ready for Master Bounce");
 
 let actx = null;
-let decodedBuf = null;
-let activeSource = null;
+let decodedVocal = null;
+let decodedCustomBeat = null;
+let activeVocalSrc = null;
+let activeBeatSrc = null;
 let analyser = null;
 let noiseBuf = null;
 let isPlaying = false;
@@ -239,11 +256,12 @@ let beatTimer = null;
 let beatStep = 0;
 let beatNextTime = 0;
 
-let dryGain = null, revGain = null, delGain = null, delNode = null, outGain = null, beatBus = null;
-let eqPresence = null, compNode = null, convolver = null;
+let revGain = null, delGain = null, delNode = null, outGain = null, beatBus = null;
+let eqPresence = null, convolver = null, doubleGain = null, radioLp = null, radioHp = null;
 
 const btnPlay = document.getElementById("btnPlayFx");
 const btnMix = document.getElementById("btnPlayMix");
+const btnBounce = document.getElementById("btnBounceMix");
 const roomSel = document.getElementById("roomSelect");
 const revSlider = document.getElementById("revSlider");
 const revVal = document.getElementById("revVal");
@@ -251,10 +269,15 @@ const delaySub = document.getElementById("delaySub");
 const delSlider = document.getElementById("delSlider");
 const delVal = document.getElementById("delVal");
 const chkEq = document.getElementById("chkEq");
+const chkDouble = document.getElementById("chkDouble");
+const chkRadio = document.getElementById("chkRadio");
 const gainSlider = document.getElementById("gainSlider");
 const gainVal = document.getElementById("gainVal");
 const beatSlider = document.getElementById("beatSlider");
 const beatVal = document.getElementById("beatVal");
+const nudgeSlider = document.getElementById("nudgeSlider");
+const nudgeVal = document.getElementById("nudgeVal");
+const statusLine = document.getElementById("statusLine");
 const canvas = document.getElementById("meter");
 const c2d = canvas.getContext("2d");
 
@@ -271,20 +294,23 @@ function unlockAudioSync() {{
     s.connect(actx.destination);
     s.start(0);
   }} catch (e) {{}}
-  if (!noiseBuf) {{
-    const len = actx.sampleRate * 0.4;
-    noiseBuf = actx.createBuffer(1, len, actx.sampleRate);
-    const d = noiseBuf.getChannelData(0);
-    for (let i = 0; i < len; i++) d[i] = Math.random() * 2 - 1;
-  }}
+  if (!noiseBuf) noiseBuf = makeNoiseBuf(actx);
+}}
+
+function makeNoiseBuf(ac) {{
+  const len = Math.floor(ac.sampleRate * 0.4);
+  const b = ac.createBuffer(1, len, ac.sampleRate);
+  const d = b.getChannelData(0);
+  for (let i = 0; i < len; i++) d[i] = Math.random() * 2 - 1;
+  return b;
 }}
 
 function midiToFreq(m) {{ return 440 * Math.pow(2, (m - 69) / 12); }}
 
-function makeImpulse(ctx, seconds, decay) {{
-  const rate = ctx.sampleRate;
+function makeImpulse(ac, seconds, decay) {{
+  const rate = ac.sampleRate;
   const length = Math.floor(rate * seconds);
-  const impulse = ctx.createBuffer(2, length, rate);
+  const impulse = ac.createBuffer(2, length, rate);
   for (let ch = 0; ch < 2; ch++) {{
     const data = impulse.getChannelData(ch);
     for (let i = 0; i < length; i++) {{
@@ -300,59 +326,124 @@ function roomParams(name) {{
   return [1.3, 2.5];
 }}
 
-function triggerBeatStep(step, t, stepDur) {{
-  if (!beatBus) return;
+function trigBeatStep(ac, dest, nBuf, step, t, stepDur) {{
   const d = CFG.drum, m = CFG.melody;
   if (d.kick[step]) {{
-    const o = actx.createOscillator(), g = actx.createGain();
-    o.type = "sine"; o.frequency.setValueAtTime(150, t); o.frequency.exponentialRampToValueAtTime(44, t + 0.09);
+    const o = ac.createOscillator(), g = ac.createGain();
+    o.type = "sine"; o.frequency.setValueAtTime(155, t); o.frequency.exponentialRampToValueAtTime(44, t + 0.09);
     g.gain.setValueAtTime(0.9, t); g.gain.exponentialRampToValueAtTime(0.001, t + 0.30);
-    o.connect(g); g.connect(beatBus); o.start(t); o.stop(t + 0.32);
+    o.connect(g); g.connect(dest); o.start(t); o.stop(t + 0.32);
   }}
   if (d.snare[step]) {{
-    const s = actx.createBufferSource(), f = actx.createBiquadFilter(), g = actx.createGain();
-    s.buffer = noiseBuf; f.type = "highpass"; f.frequency.value = 1400;
-    g.gain.setValueAtTime(0.45, t); g.gain.exponentialRampToValueAtTime(0.001, t + 0.14);
-    s.connect(f); f.connect(g); g.connect(beatBus); s.start(t); s.stop(t + 0.15);
+    const s = ac.createBufferSource(), f = ac.createBiquadFilter(), g = ac.createGain();
+    s.buffer = nBuf; f.type = "highpass"; f.frequency.value = 1400;
+    g.gain.setValueAtTime(0.46, t); g.gain.exponentialRampToValueAtTime(0.001, t + 0.14);
+    s.connect(f); f.connect(g); g.connect(dest); s.start(t); s.stop(t + 0.15);
   }}
   if (d.hat[step]) {{
-    const s = actx.createBufferSource(), f = actx.createBiquadFilter(), g = actx.createGain();
-    s.buffer = noiseBuf; f.type = "highpass"; f.frequency.value = 6800;
+    const s = ac.createBufferSource(), f = ac.createBiquadFilter(), g = ac.createGain();
+    s.buffer = nBuf; f.type = "highpass"; f.frequency.value = 6800;
     g.gain.setValueAtTime(0.20, t); g.gain.exponentialRampToValueAtTime(0.001, t + 0.045);
-    s.connect(f); f.connect(g); g.connect(beatBus); s.start(t); s.stop(t + 0.05);
+    s.connect(f); f.connect(g); g.connect(dest); s.start(t); s.stop(t + 0.05);
   }}
   if (m.bass[step]) {{
-    const o = actx.createOscillator(), g = actx.createGain();
+    const o = ac.createOscillator(), g = ac.createGain();
     o.type = "triangle"; o.frequency.setValueAtTime(midiToFreq(CFG.rootMidi - 12 + (m.bass_notes[step] || 0)), t);
-    g.gain.setValueAtTime(0.45, t); g.gain.exponentialRampToValueAtTime(0.001, t + Math.max(0.25, stepDur * 2.2));
-    o.connect(g); g.connect(beatBus); o.start(t); o.stop(t + Math.max(0.27, stepDur * 2.3));
+    g.gain.setValueAtTime(0.46, t); g.gain.exponentialRampToValueAtTime(0.001, t + Math.max(0.25, stepDur * 2.2));
+    o.connect(g); g.connect(dest); o.start(t); o.stop(t + Math.max(0.27, stepDur * 2.3));
   }}
   if (m.chord[step]) {{
     const root = CFG.rootMidi + 12 + (m.chord_roots[step] || 0);
-    const f = actx.createBiquadFilter(), g = actx.createGain();
-    f.type = "lowpass"; f.frequency.value = 1600;
+    const f = ac.createBiquadFilter(), g = ac.createGain();
+    f.type = "lowpass"; f.frequency.value = 1650;
     const dur = Math.max(0.45, stepDur * 4);
     g.gain.setValueAtTime(0.001, t); g.gain.linearRampToValueAtTime(0.14, t + 0.08); g.gain.exponentialRampToValueAtTime(0.001, t + dur);
-    f.connect(g); g.connect(beatBus);
+    f.connect(g); g.connect(dest);
     [0, 3, 7].forEach(iv => {{
-      const o = actx.createOscillator(); o.type = "sawtooth"; o.frequency.setValueAtTime(midiToFreq(root + iv), t);
+      const o = ac.createOscillator(); o.type = "sawtooth"; o.frequency.setValueAtTime(midiToFreq(root + iv), t);
       o.connect(f); o.start(t); o.stop(t + dur + 0.03);
     }});
   }}
 }}
 
-function startBeatBed() {{
-  beatStep = 0;
-  beatNextTime = actx.currentTime + 0.02;
-  const stepDur = 60.0 / CFG.bpm / 4.0;
-  beatTimer = setInterval(() => {{
-    if (!isPlaying) return;
-    while (beatNextTime < actx.currentTime + 0.12) {{
-      triggerBeatStep(beatStep, beatNextTime, stepDur);
-      beatNextTime += stepDur;
-      beatStep = (beatStep + 1) % 16;
-    }}
-  }}, 25);
+async function decodeBase64Audio(ac, b64) {{
+  const bin = atob(b64);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  return await new Promise((resolve, reject) => {{
+    const p = ac.decodeAudioData(bytes.buffer.slice(0), resolve, reject);
+    if (p && typeof p.then === "function") p.then(resolve, reject);
+  }});
+}}
+
+function buildVocalChain(ac, srcNode, destNode) {{
+  const hp = ac.createBiquadFilter();
+  hp.type = "highpass";
+  hp.frequency.value = chkRadio.checked ? 360 : 85;
+
+  const lp = ac.createBiquadFilter();
+  lp.type = "lowpass";
+  lp.frequency.value = chkRadio.checked ? 2600 : 18500;
+
+  const eq = ac.createBiquadFilter();
+  eq.type = "peaking";
+  eq.frequency.value = 3400;
+  eq.Q.value = 1.1;
+  eq.gain.value = chkEq.checked ? 4.5 : 0.0;
+
+  const comp = ac.createDynamicsCompressor();
+  comp.threshold.value = -16;
+  comp.ratio.value = 4.5;
+  comp.attack.value = 0.005;
+  comp.release.value = 0.12;
+
+  const dry = ac.createGain();
+  dry.gain.value = 0.92;
+
+  // Wide Hook Stereo Doubler (Haas L/R micro-spread)
+  const dL = ac.createDelay(0.1); dL.delayTime.value = 0.011;
+  const dR = ac.createDelay(0.1); dR.delayTime.value = 0.023;
+  const merger = ac.createChannelMerger(2);
+  const dblGain = ac.createGain();
+  dblGain.gain.value = chkDouble.checked ? 0.36 : 0.0;
+
+  // Reverb Convolver
+  const conv = ac.createConvolver();
+  const [sec, dec] = roomParams(roomSel.value);
+  conv.buffer = makeImpulse(ac, sec, dec);
+  const rGain = ac.createGain();
+  rGain.gain.value = Number(revSlider.value) / 100;
+
+  // BPM Slap Delay
+  const del = ac.createDelay(1.6);
+  del.delayTime.value = Math.min(1.4, (60.0 / CFG.bpm) * Number(delaySub.value));
+  const delFb = ac.createGain(); delFb.gain.value = 0.28;
+  const delFilt = ac.createBiquadFilter(); delFilt.type = "lowpass"; delFilt.frequency.value = 2600;
+  const dlGain = ac.createGain();
+  dlGain.gain.value = Number(delSlider.value) / 100;
+
+  const vOut = ac.createGain();
+  vOut.gain.value = Number(gainSlider.value) / 100;
+
+  srcNode.connect(hp);
+  hp.connect(lp);
+  lp.connect(eq);
+  eq.connect(comp);
+
+  comp.connect(dry);
+  dry.connect(vOut);
+
+  comp.connect(dL); dL.connect(merger, 0, 0);
+  comp.connect(dR); dR.connect(merger, 0, 1);
+  merger.connect(dblGain); dblGain.connect(vOut);
+
+  comp.connect(conv); conv.connect(rGain); rGain.connect(vOut);
+
+  comp.connect(del); del.connect(delFilt); delFilt.connect(delFb); delFb.connect(del);
+  delFilt.connect(dlGain); dlGain.connect(vOut);
+
+  vOut.connect(destNode);
+  return {{ hp, lp, eq, conv, rGain, del, dlGain, dblGain, vOut }};
 }}
 
 function updateParams() {{
@@ -360,40 +451,25 @@ function updateParams() {{
   delVal.textContent = delSlider.value + "%";
   gainVal.textContent = gainSlider.value + "%";
   beatVal.textContent = beatSlider.value + "%";
+  const nudge = Number(nudgeSlider.value);
+  nudgeVal.textContent = (nudge > 0 ? "+" : "") + nudge + " ms";
   if (!actx) return;
-  const revMix = Number(revSlider.value) / 100;
-  const delMix = Number(delSlider.value) / 100;
-  const gainScale = Number(gainSlider.value) / 100;
-  const beatScale = (Number(beatSlider.value) / 100) * 0.7;
-  const beatSec = 60.0 / CFG.bpm;
-  const delSec = Math.min(1.4, beatSec * Number(delaySub.value));
-
-  if (revGain) revGain.gain.setTargetAtTime(revMix, actx.currentTime, 0.02);
-  if (delGain) delGain.gain.setTargetAtTime(delMix, actx.currentTime, 0.02);
-  if (delNode) delNode.delayTime.setTargetAtTime(delSec, actx.currentTime, 0.02);
-  if (outGain) outGain.gain.setTargetAtTime(gainScale, actx.currentTime, 0.02);
-  if (beatBus) beatBus.gain.setTargetAtTime(beatScale, actx.currentTime, 0.02);
-  if (eqPresence) eqPresence.gain.setTargetAtTime(chkEq.checked ? 4.5 : 0.0, actx.currentTime, 0.02);
-}}
-
-async function decodeTake() {{
-  if (decodedBuf) return decodedBuf;
-  const bin = atob(CFG.wavB64);
-  const bytes = new Uint8Array(bin.length);
-  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-  decodedBuf = await new Promise((resolve, reject) => {{
-    const p = actx.decodeAudioData(bytes.buffer.slice(0), resolve, reject);
-    if (p && typeof p.then === "function") p.then(resolve, reject);
-  }});
-  return decodedBuf;
+  const t = actx.currentTime;
+  if (revGain) revGain.gain.setTargetAtTime(Number(revSlider.value) / 100, t, 0.02);
+  if (delGain) delGain.gain.setTargetAtTime(Number(delSlider.value) / 100, t, 0.02);
+  if (delNode) delNode.delayTime.setTargetAtTime(Math.min(1.4, (60.0 / CFG.bpm) * Number(delaySub.value)), t, 0.02);
+  if (outGain) outGain.gain.setTargetAtTime(Number(gainSlider.value) / 100, t, 0.02);
+  if (beatBus) beatBus.gain.setTargetAtTime((Number(beatSlider.value) / 100) * 0.72, t, 0.02);
+  if (eqPresence) eqPresence.gain.setTargetAtTime(chkEq.checked ? 4.5 : 0.0, t, 0.02);
+  if (doubleGain) doubleGain.gain.setTargetAtTime(chkDouble.checked ? 0.36 : 0.0, t, 0.02);
+  if (radioHp) radioHp.frequency.setTargetAtTime(chkRadio.checked ? 360 : 85, t, 0.02);
+  if (radioLp) radioLp.frequency.setTargetAtTime(chkRadio.checked ? 2600 : 18500, t, 0.02);
 }}
 
 function stopTake() {{
   if (beatTimer) {{ clearInterval(beatTimer); beatTimer = null; }}
-  if (activeSource) {{
-    try {{ activeSource.stop(); }} catch (e) {{}}
-    activeSource = null;
-  }}
+  if (activeVocalSrc) {{ try {{ activeVocalSrc.stop(); }} catch (e) {{}} activeVocalSrc = null; }}
+  if (activeBeatSrc) {{ try {{ activeBeatSrc.stop(); }} catch (e) {{}} activeBeatSrc = null; }}
   isPlaying = false;
   btnPlay.textContent = "Vocal Solo FX";
   btnPlay.classList.remove("playing");
@@ -403,96 +479,173 @@ function stopTake() {{
 
 async function playTake(withBeat) {{
   unlockAudioSync();
-  if (isPlaying) {{
-    stopTake();
-    return;
+  if (isPlaying) {{ stopTake(); return; }}
+  statusLine.textContent = "Loading studio audio...";
+  if (!decodedVocal) decodedVocal = await decodeBase64Audio(actx, CFG.wavB64);
+  if (withBeat && CFG.customBeatB64 && !decodedCustomBeat) {{
+    decodedCustomBeat = await decodeBase64Audio(actx, CFG.customBeatB64);
   }}
-  await decodeTake();
 
-  const src = actx.createBufferSource();
-  src.buffer = decodedBuf;
-
-  const hp = actx.createBiquadFilter();
-  hp.type = "highpass";
-  hp.frequency.value = 85;
-
-  eqPresence = actx.createBiquadFilter();
-  eqPresence.type = "peaking";
-  eqPresence.frequency.value = 3400;
-  eqPresence.Q.value = 1.1;
-  eqPresence.gain.value = chkEq.checked ? 4.5 : 0.0;
-
-  compNode = actx.createDynamicsCompressor();
-  compNode.threshold.value = -16;
-  compNode.ratio.value = 4.5;
-  compNode.attack.value = 0.005;
-  compNode.release.value = 0.12;
-
-  dryGain = actx.createGain();
-  dryGain.gain.value = 0.92;
-
-  convolver = actx.createConvolver();
-  const [sec, dec] = roomParams(roomSel.value);
-  convolver.buffer = makeImpulse(actx, sec, dec);
-  revGain = actx.createGain();
-  revGain.gain.value = Number(revSlider.value) / 100;
-
-  delNode = actx.createDelay(1.6);
-  delNode.delayTime.value = Math.min(1.4, (60.0 / CFG.bpm) * Number(delaySub.value));
-  const delFb = actx.createGain();
-  delFb.gain.value = 0.28;
-  const delFilter = actx.createBiquadFilter();
-  delFilter.type = "lowpass";
-  delFilter.frequency.value = 2600;
-  delGain = actx.createGain();
-  delGain.gain.value = Number(delSlider.value) / 100;
-
-  outGain = actx.createGain();
-  outGain.gain.value = Number(gainSlider.value) / 100;
-
-  beatBus = actx.createGain();
-  beatBus.gain.value = (Number(beatSlider.value) / 100) * 0.7;
-
+  const master = actx.createGain();
+  const limiter = actx.createDynamicsCompressor();
+  limiter.threshold.value = -3; limiter.ratio.value = 10;
   analyser = actx.createAnalyser();
   analyser.fftSize = 256;
+  master.connect(limiter); limiter.connect(analyser); analyser.connect(actx.destination);
 
-  src.connect(hp);
-  hp.connect(eqPresence);
-  eqPresence.connect(compNode);
+  const vSrc = actx.createBufferSource();
+  vSrc.buffer = decodedVocal;
+  const nodes = buildVocalChain(actx, vSrc, master);
+  radioHp = nodes.hp; radioLp = nodes.lp; eqPresence = nodes.eq;
+  convolver = nodes.conv; revGain = nodes.rGain; delNode = nodes.del;
+  delGain = nodes.dlGain; doubleGain = nodes.dblGain; outGain = nodes.vOut;
 
-  compNode.connect(dryGain);
-  dryGain.connect(outGain);
+  beatBus = actx.createGain();
+  beatBus.gain.value = (Number(beatSlider.value) / 100) * 0.72;
+  beatBus.connect(master);
 
-  compNode.connect(convolver);
-  convolver.connect(revGain);
-  revGain.connect(outGain);
+  const nudgeSec = Number(nudgeSlider.value) / 1000.0;
+  const baseStart = actx.currentTime + 0.05;
+  const vocalStart = baseStart + Math.max(0, nudgeSec);
+  const vocalOffset = Math.max(0, -nudgeSec);
 
-  compNode.connect(delNode);
-  delNode.connect(delFilter);
-  delFilter.connect(delFb);
-  delFb.connect(delNode);
-  delFilter.connect(delGain);
-  delGain.connect(outGain);
-
-  outGain.connect(analyser);
-  beatBus.connect(analyser);
-  analyser.connect(actx.destination);
-
-  src.onended = () => {{
-    if (activeSource === src) stopTake();
-  }};
-
-  activeSource = src;
+  vSrc.onended = () => {{ if (activeVocalSrc === vSrc) stopTake(); }};
+  activeVocalSrc = vSrc;
   isPlaying = true;
+
   if (withBeat) {{
     btnMix.textContent = "Stop Mix";
     btnMix.classList.add("playing");
-    startBeatBed();
+    if (decodedCustomBeat) {{
+      const bSrc = actx.createBufferSource();
+      bSrc.buffer = decodedCustomBeat;
+      bSrc.loop = true;
+      bSrc.connect(beatBus);
+      bSrc.start(baseStart);
+      activeBeatSrc = bSrc;
+    }} else {{
+      beatStep = 0;
+      beatNextTime = baseStart;
+      const stepDur = 60.0 / CFG.bpm / 4.0;
+      beatTimer = setInterval(() => {{
+        if (!isPlaying) return;
+        while (beatNextTime < actx.currentTime + 0.12) {{
+          trigBeatStep(actx, beatBus, noiseBuf, beatStep, beatNextTime, stepDur);
+          beatNextTime += stepDur;
+          beatStep = (beatStep + 1) % 16;
+        }}
+      }}, 25);
+    }}
   }} else {{
     btnPlay.textContent = "Stop Solo";
     btnPlay.classList.add("playing");
   }}
-  src.start(0);
+
+  statusLine.textContent = "";
+  vSrc.start(vocalStart, Math.min(vocalOffset, Math.max(0, decodedVocal.duration - 0.05)));
+}}
+
+function encodeWavStereo(audioBuffer) {{
+  const numCh = audioBuffer.numberOfChannels;
+  const len = audioBuffer.length;
+  const sr = audioBuffer.sampleRate;
+  const dataBytes = len * numCh * 2;
+  const buf = new ArrayBuffer(44 + dataBytes);
+  const view = new DataView(buf);
+  const writeStr = (off, str) => {{ for (let i = 0; i < str.length; i++) view.setUint8(off + i, str.charCodeAt(i)); }};
+  writeStr(0, "RIFF");
+  view.setUint32(4, 36 + dataBytes, true);
+  writeStr(8, "WAVE");
+  writeStr(12, "fmt ");
+  view.setUint32(16, 16, true);
+  view.setUint16(20, 1, true);
+  view.setUint16(22, numCh, true);
+  view.setUint32(24, sr, true);
+  view.setUint32(28, sr * numCh * 2, true);
+  view.setUint16(32, numCh * 2, true);
+  view.setUint16(34, 16, true);
+  writeStr(36, "data");
+  view.setUint32(40, dataBytes, true);
+  const chData = [];
+  for (let c = 0; c < numCh; c++) chData.push(audioBuffer.getChannelData(c));
+  let offset = 44;
+  for (let i = 0; i < len; i++) {{
+    for (let c = 0; c < numCh; c++) {{
+      const s = Math.max(-1, Math.min(1, chData[c][i]));
+      view.setInt16(offset, s < 0 ? s * 0x8000 : s * 0x7fff, true);
+      offset += 2;
+    }}
+  }}
+  return new Blob([buf], {{ type: "audio/wav" }});
+}}
+
+async function bounceMasterMixWav() {{
+  unlockAudioSync();
+  const oldTxt = btnBounce.textContent;
+  btnBounce.textContent = "Mastering .WAV...";
+  btnBounce.disabled = true;
+  statusLine.textContent = "Rendering stereo 44.1 kHz master mix (Beat + FX Vocal)...";
+  try {{
+    if (!decodedVocal) decodedVocal = await decodeBase64Audio(actx, CFG.wavB64);
+    if (CFG.customBeatB64 && !decodedCustomBeat) {{
+      decodedCustomBeat = await decodeBase64Audio(actx, CFG.customBeatB64);
+    }}
+    const sr = 44100;
+    const nudgeSec = Number(nudgeSlider.value) / 1000.0;
+    const totalSec = Math.min(180, decodedVocal.duration + Math.max(0, nudgeSec) + 2.2);
+    const OAC = window.OfflineAudioContext || window.webkitOfflineAudioContext;
+    const off = new OAC(2, Math.ceil(totalSec * sr), sr);
+
+    const master = off.createGain();
+    const limiter = off.createDynamicsCompressor();
+    limiter.threshold.value = -2.5; limiter.ratio.value = 12;
+    master.connect(limiter); limiter.connect(off.destination);
+
+    // Vocal chain
+    const vSrc = off.createBufferSource();
+    vSrc.buffer = decodedVocal;
+    buildVocalChain(off, vSrc, master);
+    const vStart = 0.04 + Math.max(0, nudgeSec);
+    const vOffset = Math.max(0, -nudgeSec);
+    vSrc.start(vStart, Math.min(vOffset, Math.max(0, decodedVocal.duration - 0.05)));
+
+    // Beat bed
+    const bGain = off.createGain();
+    bGain.gain.value = (Number(beatSlider.value) / 100) * 0.72;
+    bGain.connect(master);
+
+    if (decodedCustomBeat) {{
+      const bSrc = off.createBufferSource();
+      bSrc.buffer = decodedCustomBeat;
+      bSrc.loop = true;
+      bSrc.connect(bGain);
+      bSrc.start(0.04);
+      bSrc.stop(totalSec - 0.05);
+    }} else {{
+      const nBuf = makeNoiseBuf(off);
+      const stepDur = 60.0 / CFG.bpm / 4.0;
+      const totalSteps = Math.ceil((totalSec - 0.4) / stepDur);
+      for (let i = 0; i < totalSteps; i++) {{
+        trigBeatStep(off, bGain, nBuf, i % 16, 0.04 + i * stepDur, stepDur);
+      }}
+    }}
+
+    const rendered = await off.startRendering();
+    const blob = encodeWavStereo(rendered);
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = "jets_sound_rocket_master_mix.wav";
+    document.body.appendChild(a);
+    a.click();
+    setTimeout(() => {{ URL.revokeObjectURL(url); a.remove(); }}, 1800);
+    statusLine.textContent = "Master mix downloaded! Ready to share or drop into CapCut/TikTok.";
+  }} catch (err) {{
+    statusLine.textContent = "Bounce hit a snag: " + String(err);
+  }} finally {{
+    btnBounce.textContent = oldTxt;
+    btnBounce.disabled = false;
+  }}
 }}
 
 function drawMeter() {{
@@ -526,12 +679,16 @@ function drawMeter() {{
 
 btnPlay.addEventListener("click", () => playTake(false));
 btnMix.addEventListener("click", () => playTake(true));
+btnBounce.addEventListener("click", bounceMasterMixWav);
 revSlider.addEventListener("input", updateParams);
 delSlider.addEventListener("input", updateParams);
 delaySub.addEventListener("change", updateParams);
 chkEq.addEventListener("change", updateParams);
+chkDouble.addEventListener("change", updateParams);
+chkRadio.addEventListener("change", updateParams);
 gainSlider.addEventListener("input", updateParams);
 beatSlider.addEventListener("input", updateParams);
+nudgeSlider.addEventListener("input", updateParams);
 roomSel.addEventListener("change", () => {{
   if (actx && convolver) {{
     const [sec, dec] = roomParams(roomSel.value);

@@ -1,35 +1,66 @@
-"""Genre-DNA Web Audio Beat Mixer, 16-step sequencer, visualizer, and BPM teleprompter."""
+"""Genre-DNA Web Audio Beat Mixer Pro: 7 Drum DNAs, 5 Melody DNAs, 808 Grit, Drop FX, WAV Bounce & BPM Teleprompter."""
 
 from __future__ import annotations
 
 import json
 from typing import Any
 
-# Each 16-step pattern uses 0 (off) or 1 (on) for percussion, and scale degrees
-# (None = rest, integer = semitone offset from root) for 808 and chords.
 DRUM_PRESETS: dict[str, dict[str, Any]] = {
     "Aussie / UK Drill": {
         "bpm": 142,
         "swing": 12,
         "triplet_hats": True,
+        "grit": 48,
         "description": "Sliding 142 BPM drill pocket with delayed snare hits and crisp hat skips.",
         "kick":  [1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 0, 0],
         "snare": [0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 1, 0],
         "hat":   [1, 0, 0, 1, 0, 0, 1, 0, 1, 0, 0, 1, 0, 1, 1, 0],
     },
+    "Sydney / Melb Grime 140": {
+        "bpm": 140,
+        "swing": 8,
+        "triplet_hats": True,
+        "grit": 62,
+        "description": "Aggressive 140 BPM skippy grime pocket built for fast double-time bars.",
+        "kick":  [1, 0, 0, 1, 0, 0, 0, 0, 0, 0, 1, 0, 0, 1, 0, 0],
+        "snare": [0, 0, 0, 0, 1, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0],
+        "hat":   [1, 0, 1, 1, 1, 0, 1, 0, 1, 1, 0, 1, 1, 0, 1, 1],
+    },
     "Trap 808": {
         "bpm": 140,
         "swing": 5,
         "triplet_hats": True,
+        "grit": 55,
         "description": "Hard-hitting 140 BPM trap bounce with snare on 3 and rapid hi-hat rolls.",
         "kick":  [1, 0, 0, 0, 0, 0, 0, 1, 0, 0, 1, 0, 0, 0, 0, 0],
         "snare": [0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0],
         "hat":   [1, 1, 1, 1, 1, 0, 1, 1, 1, 1, 1, 1, 1, 0, 1, 1],
     },
+    "Dark Opera-Rap": {
+        "bpm": 95,
+        "swing": 8,
+        "triplet_hats": False,
+        "grit": 42,
+        "description": "Widescreen 95 BPM cinematic drums with heavy stage impact and dramatic space.",
+        "kick":  [1, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 1, 0],
+        "snare": [0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0],
+        "hat":   [1, 0, 0, 0, 1, 0, 1, 0, 1, 0, 0, 0, 1, 0, 1, 1],
+    },
+    "West Coast G-Funk": {
+        "bpm": 94,
+        "swing": 18,
+        "triplet_hats": False,
+        "grit": 35,
+        "description": "Cruising 94 BPM West Coast bounce with snappy claps and deep low-end knock.",
+        "kick":  [1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 0, 1],
+        "snare": [0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0],
+        "hat":   [1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0],
+    },
     "90s Boom Bap": {
         "bpm": 90,
         "swing": 24,
         "triplet_hats": False,
+        "grit": 30,
         "description": "Head-nod 90 BPM classic hip-hop swing with punchy kick and crisp crack.",
         "kick":  [1, 0, 0, 0, 0, 0, 0, 1, 0, 1, 1, 0, 0, 0, 0, 0],
         "snare": [0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0],
@@ -39,19 +70,11 @@ DRUM_PRESETS: dict[str, dict[str, Any]] = {
         "bpm": 78,
         "swing": 28,
         "triplet_hats": False,
+        "grit": 18,
         "description": "Laid-back 78 BPM late-night groove built for storytelling and smooth flows.",
         "kick":  [1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0],
         "snare": [0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 1],
         "hat":   [1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 0, 0],
-    },
-    "Dark Opera-Rap": {
-        "bpm": 95,
-        "swing": 8,
-        "triplet_hats": False,
-        "description": "Widescreen 95 BPM cinematic drums with heavy stage impact and dramatic space.",
-        "kick":  [1, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 1, 0],
-        "snare": [0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0],
-        "hat":   [1, 0, 0, 0, 1, 0, 1, 0, 1, 0, 0, 0, 1, 0, 1, 1],
     },
 }
 
@@ -79,6 +102,14 @@ MELODY_PRESETS: dict[str, dict[str, Any]] = {
         "chord": [1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0],
         "bass_notes":  [0, 0, 0, 0, 0, 0, 12, 0, 0, 0, 3, 0, 0, 7, 0, 1],
         "chord_roots": [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0],
+    },
+    "G-Funk High Whistle": {
+        "voice": "gfunk",
+        "description": "Signature West Coast high portamento synth whistle over a rolling funk sub.",
+        "bass":  [1, 0, 0, 1, 0, 0, 1, 0, 0, 0, 1, 0, 0, 1, 0, 0],
+        "chord": [1, 0, 0, 0, 0, 0, 1, 0, 1, 0, 0, 0, 0, 0, 1, 0],
+        "bass_notes":  [0, 0, 0, 3, 0, 0, 5, 0, 0, 0, 7, 0, 0, 5, 0, 0],
+        "chord_roots": [0, 0, 0, 0, 0, 0, 3, 0, 5, 0, 0, 0, 0, 0, 7, 0],
     },
     "Warm Synth Pad": {
         "voice": "pad",
@@ -113,7 +144,7 @@ def beat_studio_html(
     teleprompter_text: str = "",
     compact: bool = False,
 ) -> str:
-    """Return a self-contained zero-CDN Web Audio Beat Mixer + Sequencer + Visualizer + Teleprompter."""
+    """Return a self-contained zero-CDN Web Audio Beat Mixer Pro + Drop FX + WAV Export + BPM Teleprompter."""
     drum_choice = default_drum if default_drum in DRUM_PRESETS else "Aussie / UK Drill"
     melody_choice = default_melody if default_melody in MELODY_PRESETS else "Dark Operatic Strings"
     key_choice = default_key if default_key in KEY_ROOT_MIDI else "C Minor"
@@ -138,10 +169,18 @@ def beat_studio_html(
     }
     config_json = _safe_json_for_script(config)
 
-    seq_section = "" if compact else """
+    perf_and_seq = "" if compact else """
+      <div class="perf-row">
+        <span class="perf-title">LIVE PERFORMANCE FX:</span>
+        <button id="btnDropDrums" class="perf-btn" type="button">DROP DRUMS (Breakdown)</button>
+        <button id="btnUnderwater" class="perf-btn" type="button">DARK FILTER (Underwater)</button>
+        <button id="btnReload" class="perf-btn perf-reload" type="button">RELOAD BAR 1</button>
+        <button id="btnBounceBeat" class="perf-btn perf-wav" type="button">Export 8-Bar Beat (.WAV)</button>
+      </div>
+
       <div class="seq-wrap">
         <div class="seq-head">
-          <span>16-Step Sequencer Grid (click pads to customize your beat)</span>
+          <span>16-Step Sequencer Grid (tap pads to build your own pocket)</span>
           <div class="seq-actions">
             <button id="btnFill" class="mini-btn" type="button">Randomize Fill</button>
             <button id="btnReset" class="mini-btn" type="button">Reset DNA</button>
@@ -152,7 +191,7 @@ def beat_studio_html(
       </div>
     """
 
-    html = f"""<!doctype html>
+    return f"""<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8" />
@@ -187,7 +226,7 @@ def beat_studio_html(
     padding: 14px;
     display: flex;
     flex-direction: column;
-    gap: 12px;
+    gap: 11px;
   }}
   .top-row {{
     display: flex;
@@ -207,7 +246,7 @@ def beat_studio_html(
     display: flex;
     flex-direction: column;
     gap: 4px;
-    min-width: 145px;
+    min-width: 140px;
     flex: 1;
   }}
   .field label {{
@@ -217,9 +256,7 @@ def beat_studio_html(
     color: var(--muted);
     font-weight: 600;
   }}
-  select, input[type="range"] {{
-    width: 100%;
-  }}
+  select, input[type="range"] {{ width: 100%; }}
   select {{
     background: var(--panel2);
     color: var(--text);
@@ -240,17 +277,18 @@ def beat_studio_html(
     background: var(--panel2);
     color: var(--text);
     border-radius: 10px;
-    padding: 10px 16px;
+    padding: 10px 15px;
     font-size: 13px;
     font-weight: 700;
     cursor: pointer;
-    transition: transform 0.08s ease, background 0.15s ease;
+    touch-action: manipulation;
+    transition: transform 0.08s ease;
   }}
   .btn:active {{ transform: scale(0.97); }}
   .btn-play {{
     background: linear-gradient(135deg, var(--accent), #6d28d9);
     border-color: #8b5cf6;
-    min-width: 118px;
+    min-width: 116px;
   }}
   .btn-play.playing {{
     background: linear-gradient(135deg, #dc2626, #b91c1c);
@@ -267,7 +305,7 @@ def beat_studio_html(
     background: var(--panel2);
     border: 1px solid var(--border);
     border-radius: 999px;
-    padding: 7px 12px;
+    padding: 7px 11px;
     font-size: 12px;
     font-weight: 600;
     cursor: pointer;
@@ -276,18 +314,14 @@ def beat_studio_html(
   .pill-toggle input {{ accent-color: var(--accent2); }}
   .sliders-row {{
     display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+    grid-template-columns: repeat(auto-fit, minmax(135px, 1fr));
     gap: 10px;
     background: rgba(11, 14, 20, 0.55);
     border: 1px solid var(--border);
     border-radius: 10px;
     padding: 10px 12px;
   }}
-  .slider-box {{
-    display: flex;
-    flex-direction: column;
-    gap: 4px;
-  }}
+  .slider-box {{ display: flex; flex-direction: column; gap: 4px; }}
   .slider-meta {{
     display: flex;
     justify-content: space-between;
@@ -303,7 +337,7 @@ def beat_studio_html(
   }}
   canvas#viz {{
     width: 100%;
-    height: 76px;
+    height: 74px;
     background: #07090e;
     border: 1px solid var(--border);
     border-radius: 10px;
@@ -313,12 +347,12 @@ def beat_studio_html(
     background: var(--panel2);
     border: 1px solid var(--border);
     border-radius: 10px;
-    padding: 10px 14px;
-    min-width: 120px;
+    padding: 9px 13px;
+    min-width: 122px;
     text-align: center;
   }}
   .status-badge .big {{
-    font-size: 20px;
+    font-size: 19px;
     font-weight: 800;
     color: var(--accent2);
     font-variant-numeric: tabular-nums;
@@ -329,11 +363,47 @@ def beat_studio_html(
     text-transform: uppercase;
     letter-spacing: 0.06em;
   }}
-  .seq-wrap {{
+  .perf-row {{
     display: flex;
-    flex-direction: column;
+    flex-wrap: wrap;
     gap: 8px;
+    align-items: center;
+    background: rgba(124, 58, 237, 0.08);
+    border: 1px solid rgba(124, 58, 237, 0.28);
+    border-radius: 10px;
+    padding: 8px 10px;
   }}
+  .perf-title {{
+    font-size: 11px;
+    font-weight: 800;
+    letter-spacing: 0.07em;
+    color: #c4b5fd;
+    margin-right: 4px;
+  }}
+  .perf-btn {{
+    background: #171e2d;
+    border: 1px solid #334155;
+    color: var(--text);
+    border-radius: 8px;
+    padding: 7px 11px;
+    font-size: 12px;
+    font-weight: 700;
+    cursor: pointer;
+    touch-action: manipulation;
+  }}
+  .perf-btn.active {{
+    background: linear-gradient(135deg, #ea580c, #c2410c);
+    border-color: #fb923c;
+    color: #fff;
+  }}
+  .perf-reload {{ border-color: #06b6d4; color: #bae6fd; }}
+  .perf-wav {{
+    margin-left: auto;
+    background: linear-gradient(135deg, #059669, #047857);
+    border-color: #34d399;
+    color: #fff;
+  }}
+  .seq-wrap {{ display: flex; flex-direction: column; gap: 8px; }}
   .seq-head {{
     display: flex;
     flex-wrap: wrap;
@@ -343,10 +413,7 @@ def beat_studio_html(
     font-size: 12px;
     color: var(--muted);
   }}
-  .seq-actions {{
-    display: flex;
-    gap: 6px;
-  }}
+  .seq-actions {{ display: flex; gap: 6px; align-items: center; }}
   .mini-btn {{
     background: var(--panel2);
     border: 1px solid var(--border);
@@ -357,7 +424,6 @@ def beat_studio_html(
     font-weight: 600;
     cursor: pointer;
   }}
-  .mini-btn:hover {{ border-color: #64748b; }}
   .grid {{
     display: flex;
     flex-direction: column;
@@ -434,8 +500,25 @@ def beat_studio_html(
     font-size: 12px;
     color: var(--muted);
   }}
+  .beat-dots {{
+    display: inline-flex;
+    gap: 5px;
+    align-items: center;
+  }}
+  .bdot {{
+    width: 10px;
+    height: 10px;
+    border-radius: 50%;
+    background: #1f2937;
+    transition: background 0.07s ease, transform 0.07s ease;
+  }}
+  .bdot.lit {{
+    background: var(--accent2);
+    transform: scale(1.25);
+    box-shadow: 0 0 8px rgba(249, 115, 22, 0.8);
+  }}
   .tele-screen {{
-    height: 126px;
+    height: 124px;
     overflow-y: auto;
     padding: 10px 12px;
     background: #06080d;
@@ -453,7 +536,7 @@ def beat_studio_html(
     transition: background 0.15s ease;
   }}
   .tele-line.now {{
-    background: rgba(124, 58, 237, 0.28);
+    background: rgba(124, 58, 237, 0.30);
     border-left: 3px solid var(--accent2);
   }}
 </style>
@@ -470,7 +553,7 @@ def beat_studio_html(
         <label for="melodySelect">Melody / Bass DNA</label>
         <select id="melodySelect"></select>
       </div>
-      <div class="field" style="max-width:140px;">
+      <div class="field" style="max-width:136px;">
         <label for="keySelect">Key</label>
         <select id="keySelect"></select>
       </div>
@@ -491,28 +574,40 @@ def beat_studio_html(
       <input id="bpmSlider" type="range" min="65" max="165" value="142" />
     </div>
     <div class="slider-box">
+      <div class="slider-meta"><span>808 Grit (Phone Punch)</span><strong id="gritVal">48%</strong></div>
+      <input id="gritSlider" type="range" min="0" max="100" value="48" />
+    </div>
+    <div class="slider-box">
       <div class="slider-meta"><span>Swing Pocket</span><strong id="swingVal">12%</strong></div>
       <input id="swingSlider" type="range" min="0" max="35" value="12" />
     </div>
     <div class="slider-box">
-      <div class="slider-meta"><span>Master Volume</span><strong id="volVal">80%</strong></div>
-      <input id="volSlider" type="range" min="10" max="100" value="80" />
+      <div class="slider-meta"><span>Master Volume</span><strong id="volVal">82%</strong></div>
+      <input id="volSlider" type="range" min="10" max="100" value="82" />
     </div>
   </div>
 
   <div class="viz-row">
-    <canvas id="viz" width="760" height="76"></canvas>
+    <canvas id="viz" width="760" height="74"></canvas>
     <div class="status-badge">
       <div id="stepReadout" class="big">READY</div>
       <div id="dnaReadout" class="sub">Bar 1 · Beat 1</div>
     </div>
   </div>
 
-  {seq_section}
+  {perf_and_seq}
 
   <div class="tele-box">
     <div class="tele-bar">
-      <span><strong>BPM-Synced Lyric Teleprompter</strong> (highlights every 2 bars while playing)</span>
+      <span style="display:inline-flex;align-items:center;gap:10px;">
+        <strong>BPM Teleprompter</strong>
+        <span class="beat-dots" aria-label="Visual beat pulse">
+          <span class="bdot" id="bd0"></span>
+          <span class="bdot" id="bd1"></span>
+          <span class="bdot" id="bd2"></span>
+          <span class="bdot" id="bd3"></span>
+        </span>
+      </span>
       <div class="seq-actions">
         <label class="pill-toggle" style="padding:4px 9px;">
           <input id="chkTeleSync" type="checkbox" checked />
@@ -540,6 +635,7 @@ const TRACKS = [
 
 let audioCtx = null;
 let masterGain = null;
+let masterFilter = null;
 let analyser = null;
 let noiseBuffer = null;
 
@@ -551,9 +647,12 @@ let nextNoteTime = 0;
 let timerId = null;
 
 let bpm = CFG.defaultBpm;
+let grit = 48;
 let swing = 12;
-let masterVol = 0.80;
+let masterVol = 0.82;
 let tripletHats = true;
+let dropDrumsActive = false;
+let underwaterActive = false;
 let activeKey = CFG.defaultKey;
 let activeDrum = CFG.defaultDrum;
 let activeMelody = CFG.defaultMelody;
@@ -570,6 +669,8 @@ const melodySel = document.getElementById("melodySelect");
 const keySel = document.getElementById("keySelect");
 const bpmSlider = document.getElementById("bpmSlider");
 const bpmVal = document.getElementById("bpmVal");
+const gritSlider = document.getElementById("gritSlider");
+const gritVal = document.getElementById("gritVal");
 const swingSlider = document.getElementById("swingSlider");
 const swingVal = document.getElementById("swingVal");
 const volSlider = document.getElementById("volSlider");
@@ -584,6 +685,7 @@ const teleScreen = document.getElementById("teleScreen");
 const chkTeleSync = document.getElementById("chkTeleSync");
 const canvas = document.getElementById("viz");
 const ctx2d = canvas.getContext("2d");
+const bdots = [0, 1, 2, 3].map(i => document.getElementById("bd" + i));
 
 let teleLines = [];
 
@@ -644,6 +746,9 @@ function loadDrumDNA(name, updateTempo) {{
     bpmSlider.value = String(bpm);
     bpmVal.textContent = String(bpm);
   }}
+  grit = d.grit != null ? d.grit : 45;
+  gritSlider.value = String(grit);
+  gritVal.textContent = grit + "%";
   swing = d.swing;
   swingSlider.value = String(swing);
   swingVal.textContent = swing + "%";
@@ -704,12 +809,36 @@ function buildGrid() {{
   }});
 }}
 
+function makeNoiseBuf(ac) {{
+  const len = Math.floor(ac.sampleRate * 0.6);
+  const b = ac.createBuffer(1, len, ac.sampleRate);
+  const data = b.getChannelData(0);
+  for (let i = 0; i < len; i++) data[i] = Math.random() * 2 - 1;
+  return b;
+}}
+
+function makeGritCurve(amount) {{
+  const k = 1 + (amount / 100) * 18;
+  const n = 256;
+  const curve = new Float32Array(n);
+  for (let i = 0; i < n; i++) {{
+    const x = (i * 2) / n - 1;
+    curve[i] = ((1 + k) * x) / (1 + k * Math.abs(x));
+  }}
+  return curve;
+}}
+
 function ensureAudio() {{
   if (!audioCtx) {{
     const AC = window.AudioContext || window.webkitAudioContext;
     audioCtx = new AC();
     masterGain = audioCtx.createGain();
     masterGain.gain.value = masterVol;
+
+    masterFilter = audioCtx.createBiquadFilter();
+    masterFilter.type = "lowpass";
+    masterFilter.frequency.value = underwaterActive ? 540 : 18500;
+    masterFilter.Q.value = underwaterActive ? 2.2 : 0.7;
 
     const comp = audioCtx.createDynamicsCompressor();
     comp.threshold.value = -10;
@@ -721,18 +850,13 @@ function ensureAudio() {{
     analyser = audioCtx.createAnalyser();
     analyser.fftSize = 128;
 
-    masterGain.connect(comp);
+    masterGain.connect(masterFilter);
+    masterFilter.connect(comp);
     comp.connect(analyser);
     analyser.connect(audioCtx.destination);
-
-    // Pre-build noise buffer for snare & hi-hat
-    const len = audioCtx.sampleRate * 0.6;
-    noiseBuffer = audioCtx.createBuffer(1, len, audioCtx.sampleRate);
-    const data = noiseBuffer.getChannelData(0);
-    for (let i = 0; i < len; i++) data[i] = Math.random() * 2 - 1;
+    noiseBuffer = makeNoiseBuf(audioCtx);
   }}
   if (audioCtx.state === "suspended") audioCtx.resume();
-  // iOS Safari unlock: fire a 1-sample silent buffer synchronously inside user gesture
   try {{
     const silent = audioCtx.createBuffer(1, 1, audioCtx.sampleRate);
     const s = audioCtx.createBufferSource();
@@ -742,82 +866,82 @@ function ensureAudio() {{
   }} catch (e) {{}}
 }}
 
-function midiToFreq(m) {{
-  return 440 * Math.pow(2, (m - 69) / 12);
-}}
+function midiToFreq(m) {{ return 440 * Math.pow(2, (m - 69) / 12); }}
 
-function playMetronome(time, accent) {{
-  const osc = audioCtx.createOscillator();
-  const g = audioCtx.createGain();
+function trigMetronome(ac, dest, time, accent) {{
+  const osc = ac.createOscillator();
+  const g = ac.createGain();
   osc.type = "triangle";
   osc.frequency.setValueAtTime(accent ? 1320 : 880, time);
   g.gain.setValueAtTime(0.28, time);
   g.gain.exponentialRampToValueAtTime(0.001, time + 0.07);
-  osc.connect(g); g.connect(masterGain);
+  osc.connect(g); g.connect(dest);
   osc.start(time); osc.stop(time + 0.08);
 }}
 
-function playKick(time) {{
-  const osc = audioCtx.createOscillator();
-  const g = audioCtx.createGain();
+function trigKick(ac, dest, time) {{
+  const osc = ac.createOscillator();
+  const g = ac.createGain();
   osc.type = "sine";
-  osc.frequency.setValueAtTime(155, time);
-  osc.frequency.exponentialRampToValueAtTime(44, time + 0.09);
+  osc.frequency.setValueAtTime(160, time);
+  osc.frequency.exponentialRampToValueAtTime(44, time + 0.085);
   g.gain.setValueAtTime(1.0, time);
   g.gain.exponentialRampToValueAtTime(0.001, time + 0.34);
-  osc.connect(g); g.connect(masterGain);
+  osc.connect(g); g.connect(dest);
   osc.start(time); osc.stop(time + 0.36);
 }}
 
-function playSnare(time) {{
-  const src = audioCtx.createBufferSource();
-  src.buffer = noiseBuffer;
-  const filt = audioCtx.createBiquadFilter();
+function trigSnare(ac, dest, nBuf, time) {{
+  const src = ac.createBufferSource();
+  src.buffer = nBuf;
+  const filt = ac.createBiquadFilter();
   filt.type = "highpass";
   filt.frequency.value = 1400;
-  const g = audioCtx.createGain();
-  g.gain.setValueAtTime(0.55, time);
+  const g = ac.createGain();
+  g.gain.setValueAtTime(0.56, time);
   g.gain.exponentialRampToValueAtTime(0.001, time + 0.16);
-  src.connect(filt); filt.connect(g); g.connect(masterGain);
+  src.connect(filt); filt.connect(g); g.connect(dest);
   src.start(time); src.stop(time + 0.17);
 
-  const body = audioCtx.createOscillator();
-  const bg = audioCtx.createGain();
+  const body = ac.createOscillator();
+  const bg = ac.createGain();
   body.type = "triangle";
-  body.frequency.setValueAtTime(210, time);
+  body.frequency.setValueAtTime(215, time);
   body.frequency.exponentialRampToValueAtTime(115, time + 0.08);
-  bg.gain.setValueAtTime(0.4, time);
+  bg.gain.setValueAtTime(0.42, time);
   bg.gain.exponentialRampToValueAtTime(0.001, time + 0.10);
-  body.connect(bg); bg.connect(masterGain);
+  body.connect(bg); bg.connect(dest);
   body.start(time); body.stop(time + 0.11);
 }}
 
-function playHat(time, gainScale) {{
-  const src = audioCtx.createBufferSource();
-  src.buffer = noiseBuffer;
-  const filt = audioCtx.createBiquadFilter();
+function trigHat(ac, dest, nBuf, time, gainScale) {{
+  const src = ac.createBufferSource();
+  src.buffer = nBuf;
+  const filt = ac.createBiquadFilter();
   filt.type = "highpass";
   filt.frequency.value = 6800;
-  const g = audioCtx.createGain();
+  const g = ac.createGain();
   g.gain.setValueAtTime(0.24 * (gainScale || 1), time);
   g.gain.exponentialRampToValueAtTime(0.001, time + 0.05);
-  src.connect(filt); filt.connect(g); g.connect(masterGain);
+  src.connect(filt); filt.connect(g); g.connect(dest);
   src.start(time); src.stop(time + 0.055);
 }}
 
-function playBass808(time, step, stepDur) {{
+function trigBass808(ac, dest, time, step, stepDur) {{
   const root = (CFG.keys[activeKey] || 48) - 12;
   const semi = state.bass_notes[step] || 0;
   const freq = midiToFreq(root + semi);
-  const osc = audioCtx.createOscillator();
-  const sub = audioCtx.createOscillator();
-  const filt = audioCtx.createBiquadFilter();
-  const g = audioCtx.createGain();
+  const osc = ac.createOscillator();
+  const sub = ac.createOscillator();
+  const shaper = ac.createWaveShaper();
+  shaper.curve = makeGritCurve(grit);
+  const filt = ac.createBiquadFilter();
+  const g = ac.createGain();
 
   osc.type = "triangle";
   sub.type = "sine";
   filt.type = "lowpass";
-  filt.frequency.value = state.voice === "glide" ? 420 : 280;
+  filt.frequency.value = grit > 40 ? 680 : 340;
 
   if (state.voice === "glide" && semi > 0) {{
     osc.frequency.setValueAtTime(midiToFreq(root), time);
@@ -831,41 +955,55 @@ function playBass808(time, step, stepDur) {{
 
   const dur = Math.max(0.28, stepDur * 2.4);
   g.gain.setValueAtTime(0.001, time);
-  g.gain.linearRampToValueAtTime(0.65, time + 0.015);
+  g.gain.linearRampToValueAtTime(0.66, time + 0.015);
   g.gain.exponentialRampToValueAtTime(0.001, time + dur);
 
-  osc.connect(filt); sub.connect(filt); filt.connect(g); g.connect(masterGain);
+  osc.connect(shaper); sub.connect(shaper); shaper.connect(filt); filt.connect(g); g.connect(dest);
   osc.start(time); sub.start(time);
   osc.stop(time + dur + 0.03); sub.stop(time + dur + 0.03);
 }}
 
-function playChord(time, step, stepDur) {{
-  const root = (CFG.keys[activeKey] || 48) + 12 + (state.chord_roots[step] || 0);
-  const intervals = [0, 3, 7]; // dark minor triad
+function trigChord(ac, dest, time, step, stepDur) {{
   const voice = state.voice;
+  if (voice === "gfunk") {{
+    const leadMidi = (CFG.keys[activeKey] || 48) + 24 + (state.chord_roots[step] || 0);
+    const osc = ac.createOscillator();
+    const g = ac.createGain();
+    osc.type = "sine";
+    osc.frequency.setValueAtTime(midiToFreq(leadMidi - 2), time);
+    osc.frequency.exponentialRampToValueAtTime(midiToFreq(leadMidi), time + 0.08);
+    const dur = Math.max(0.32, stepDur * 2.8);
+    g.gain.setValueAtTime(0.001, time);
+    g.gain.linearRampToValueAtTime(0.22, time + 0.03);
+    g.gain.exponentialRampToValueAtTime(0.001, time + dur);
+    osc.connect(g); g.connect(dest);
+    osc.start(time); osc.stop(time + dur + 0.03);
+    return;
+  }}
+
+  const root = (CFG.keys[activeKey] || 48) + 12 + (state.chord_roots[step] || 0);
+  const intervals = [0, 3, 7];
   const dur = voice === "strings" || voice === "pad" ? Math.max(0.75, stepDur * 6) : Math.max(0.25, stepDur * 2.2);
 
-  const filt = audioCtx.createBiquadFilter();
+  const filt = ac.createBiquadFilter();
   filt.type = "lowpass";
-  filt.frequency.setValueAtTime(voice === "strings" ? 1900 : (voice === "piano" ? 2600 : 1400), time);
+  filt.frequency.setValueAtTime(voice === "strings" ? 2000 : (voice === "piano" ? 2600 : 1450), time);
   if (voice === "piano") filt.frequency.exponentialRampToValueAtTime(650, time + dur);
 
-  const g = audioCtx.createGain();
+  const g = ac.createGain();
   const attack = voice === "strings" ? 0.14 : (voice === "pad" ? 0.22 : 0.01);
-  const peak = voice === "strings" ? 0.17 : (voice === "piano" ? 0.22 : 0.16);
+  const peak = voice === "strings" ? 0.18 : (voice === "piano" ? 0.22 : 0.16);
   g.gain.setValueAtTime(0.001, time);
   g.gain.linearRampToValueAtTime(peak, time + attack);
   g.gain.exponentialRampToValueAtTime(0.001, time + dur);
 
-  filt.connect(g); g.connect(masterGain);
+  filt.connect(g); g.connect(dest);
 
   intervals.forEach((iv, idx) => {{
-    const osc = audioCtx.createOscillator();
-    osc.type = voice === "strings" ? "sawtooth" : (voice === "piano" ? "triangle" : "sawtooth");
+    const osc = ac.createOscillator();
+    osc.type = voice === "piano" ? "triangle" : "sawtooth";
     osc.frequency.setValueAtTime(midiToFreq(root + iv), time);
-    if (voice === "strings" || voice === "pad") {{
-      osc.detune.value = (idx - 1) * 7;
-    }}
+    if (voice === "strings" || voice === "pad") osc.detune.value = (idx - 1) * 7;
     osc.connect(filt);
     osc.start(time);
     osc.stop(time + dur + 0.04);
@@ -875,37 +1013,41 @@ function playChord(time, step, stepDur) {{
 function scheduleStep(step, time, stepDur) {{
   if (countInRemaining > 0) {{
     if (step % 4 === 0) {{
-      playMetronome(time, countInRemaining === 4);
+      trigMetronome(audioCtx, masterGain, time, countInRemaining === 4);
       const beatNum = 5 - countInRemaining;
       const delayMs = Math.max(0, (time - audioCtx.currentTime) * 1000);
       setTimeout(() => {{
         stepReadout.textContent = "COUNT " + beatNum;
         dnaReadout.textContent = "Get Ready...";
+        bdots.forEach((d, idx) => d.classList.toggle("lit", idx === (beatNum - 1)));
       }}, delayMs);
       countInRemaining--;
     }}
     return;
   }}
 
-  if (state.kick[step] && !state.muted.kick) playKick(time);
-  if (state.snare[step] && !state.muted.snare) playSnare(time);
-  if (state.hat[step] && !state.muted.hat) {{
-    playHat(time, 1.0);
-    if (tripletHats && (step === 6 || step === 14)) {{
-      playHat(time + stepDur / 3, 0.7);
-      playHat(time + (2 * stepDur) / 3, 0.85);
+  if (!dropDrumsActive) {{
+    if (state.kick[step] && !state.muted.kick) trigKick(audioCtx, masterGain, time);
+    if (state.snare[step] && !state.muted.snare) trigSnare(audioCtx, masterGain, noiseBuffer, time);
+    if (state.hat[step] && !state.muted.hat) {{
+      trigHat(audioCtx, masterGain, noiseBuffer, time, 1.0);
+      if (tripletHats && (step === 6 || step === 14)) {{
+        trigHat(audioCtx, masterGain, noiseBuffer, time + stepDur / 3, 0.7);
+        trigHat(audioCtx, masterGain, noiseBuffer, time + (2 * stepDur) / 3, 0.85);
+      }}
     }}
   }}
-  if (state.bass[step] && !state.muted.bass) playBass808(time, step, stepDur);
-  if (state.chord[step] && !state.muted.chord) playChord(time, step, stepDur);
+  if (state.bass[step] && !state.muted.bass) trigBass808(audioCtx, masterGain, time, step, stepDur);
+  if (state.chord[step] && !state.muted.chord) trigChord(audioCtx, masterGain, time, step, stepDur);
 
   const curBar = barCount + 1;
   const curBeat = Math.floor(step / 4) + 1;
   const delayMs = Math.max(0, (time - audioCtx.currentTime) * 1000);
   setTimeout(() => {{
     if (!isPlaying) return;
-    stepReadout.textContent = "STEP " + (step + 1);
+    stepReadout.textContent = dropDrumsActive ? "BREAKDOWN" : ("STEP " + (step + 1));
     dnaReadout.textContent = "Bar " + curBar + " · Beat " + curBeat;
+    bdots.forEach((d, idx) => d.classList.toggle("lit", idx === (curBeat - 1)));
     if (gridEl) {{
       gridEl.querySelectorAll(".pad.current").forEach(p => p.classList.remove("current"));
       gridEl.querySelectorAll('.pad[data-step="' + step + '"]').forEach(p => p.classList.add("current"));
@@ -948,7 +1090,94 @@ function stopPlayback() {{
   btnPlay.classList.remove("playing");
   stepReadout.textContent = "READY";
   dnaReadout.textContent = "Bar 1 · Beat 1";
+  bdots.forEach(d => d.classList.remove("lit"));
   if (gridEl) gridEl.querySelectorAll(".pad.current").forEach(p => p.classList.remove("current"));
+}}
+
+function encodeWavStereo(audioBuffer) {{
+  const numCh = audioBuffer.numberOfChannels;
+  const len = audioBuffer.length;
+  const sr = audioBuffer.sampleRate;
+  const dataBytes = len * numCh * 2;
+  const buf = new ArrayBuffer(44 + dataBytes);
+  const view = new DataView(buf);
+  const writeStr = (off, str) => {{ for (let i = 0; i < str.length; i++) view.setUint8(off + i, str.charCodeAt(i)); }};
+  writeStr(0, "RIFF");
+  view.setUint32(4, 36 + dataBytes, true);
+  writeStr(8, "WAVE");
+  writeStr(12, "fmt ");
+  view.setUint32(16, 16, true);
+  view.setUint16(20, 1, true);
+  view.setUint16(22, numCh, true);
+  view.setUint32(24, sr, true);
+  view.setUint32(28, sr * numCh * 2, true);
+  view.setUint16(32, numCh * 2, true);
+  view.setUint16(34, 16, true);
+  writeStr(36, "data");
+  view.setUint32(40, dataBytes, true);
+  const chData = [];
+  for (let c = 0; c < numCh; c++) chData.push(audioBuffer.getChannelData(c));
+  let offset = 44;
+  for (let i = 0; i < len; i++) {{
+    for (let c = 0; c < numCh; c++) {{
+      const s = Math.max(-1, Math.min(1, chData[c][i]));
+      view.setInt16(offset, s < 0 ? s * 0x8000 : s * 0x7fff, true);
+      offset += 2;
+    }}
+  }}
+  return new Blob([buf], {{ type: "audio/wav" }});
+}}
+
+async function bounceBeatLoopWav() {{
+  const btn = document.getElementById("btnBounceBeat");
+  if (!btn) return;
+  const oldTxt = btn.textContent;
+  btn.textContent = "Rendering 8 bars...";
+  btn.disabled = true;
+  try {{
+    const sr = 44100;
+    const stepDur = 60.0 / bpm / 4.0;
+    const totalSteps = 16 * 8;
+    const totalSec = totalSteps * stepDur + 0.8;
+    const OAC = window.OfflineAudioContext || window.webkitOfflineAudioContext;
+    const off = new OAC(2, Math.ceil(totalSec * sr), sr);
+    const out = off.createGain();
+    out.gain.value = 0.88;
+    const comp = off.createDynamicsCompressor();
+    comp.threshold.value = -10; comp.ratio.value = 5;
+    out.connect(comp); comp.connect(off.destination);
+    const nBuf = makeNoiseBuf(off);
+
+    for (let i = 0; i < totalSteps; i++) {{
+      const step = i % 16;
+      const sw = (step % 2 === 1) ? stepDur * (swing / 100) * 0.5 : 0;
+      const t = 0.02 + i * stepDur + sw;
+      if (state.kick[step] && !state.muted.kick) trigKick(off, out, t);
+      if (state.snare[step] && !state.muted.snare) trigSnare(off, out, nBuf, t);
+      if (state.hat[step] && !state.muted.hat) {{
+        trigHat(off, out, nBuf, t, 1.0);
+        if (tripletHats && (step === 6 || step === 14)) {{
+          trigHat(off, out, nBuf, t + stepDur / 3, 0.7);
+          trigHat(off, out, nBuf, t + (2 * stepDur) / 3, 0.85);
+        }}
+      }}
+      if (state.bass[step] && !state.muted.bass) trigBass808(off, out, t, step, stepDur);
+      if (state.chord[step] && !state.muted.chord) trigChord(off, out, t, step, stepDur);
+    }}
+
+    const rendered = await off.startRendering();
+    const blob = encodeWavStereo(rendered);
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = "jets_sound_rocket_beat_" + bpm + "bpm.wav";
+    document.body.appendChild(a);
+    a.click();
+    setTimeout(() => {{ URL.revokeObjectURL(url); a.remove(); }}, 1500);
+  }} finally {{
+    btn.textContent = oldTxt;
+    btn.disabled = false;
+  }}
 }}
 
 function drawVisualizer() {{
@@ -958,7 +1187,6 @@ function drawVisualizer() {{
   ctx2d.fillRect(0, 0, w, h);
 
   if (!analyser || !isPlaying) {{
-    // Subtle idle horizon line
     ctx2d.strokeStyle = "#1f2937";
     ctx2d.lineWidth = 2;
     ctx2d.beginPath();
@@ -978,26 +1206,21 @@ function drawVisualizer() {{
     const v = freq[i] / 255;
     const bh = Math.max(3, v * (h - 10));
     const grad = ctx2d.createLinearGradient(0, h, 0, h - bh);
-    grad.addColorStop(0, "#7c3aed");
-    grad.addColorStop(0.65, "#f97316");
+    grad.addColorStop(0, underwaterActive ? "#06b6d4" : "#7c3aed");
+    grad.addColorStop(0.65, dropDrumsActive ? "#10b981" : "#f97316");
     grad.addColorStop(1, "#fde047");
     ctx2d.fillStyle = grad;
     ctx2d.fillRect(i * (barW + gap), h - bh, barW, bh);
   }}
 }}
 
-// Event wiring
+// Wiring
 drumSel.addEventListener("change", e => loadDrumDNA(e.target.value, true));
 melodySel.addEventListener("change", e => loadMelodyDNA(e.target.value));
 keySel.addEventListener("change", e => {{ activeKey = e.target.value; }});
-bpmSlider.addEventListener("input", e => {{
-  bpm = Number(e.target.value);
-  bpmVal.textContent = String(bpm);
-}});
-swingSlider.addEventListener("input", e => {{
-  swing = Number(e.target.value);
-  swingVal.textContent = swing + "%";
-}});
+bpmSlider.addEventListener("input", e => {{ bpm = Number(e.target.value); bpmVal.textContent = String(bpm); }});
+gritSlider.addEventListener("input", e => {{ grit = Number(e.target.value); gritVal.textContent = grit + "%"; }});
+swingSlider.addEventListener("input", e => {{ swing = Number(e.target.value); swingVal.textContent = swing + "%"; }});
 volSlider.addEventListener("input", e => {{
   masterVol = Number(e.target.value) / 100;
   volVal.textContent = e.target.value + "%";
@@ -1006,6 +1229,34 @@ volSlider.addEventListener("input", e => {{
 chkTriplet.addEventListener("change", e => {{ tripletHats = e.target.checked; }});
 btnPlay.addEventListener("click", () => isPlaying ? stopPlayback() : startPlayback(false));
 btnCountIn.addEventListener("click", () => startPlayback(true));
+
+const btnDrop = document.getElementById("btnDropDrums");
+if (btnDrop) btnDrop.addEventListener("click", () => {{
+  dropDrumsActive = !dropDrumsActive;
+  btnDrop.classList.toggle("active", dropDrumsActive);
+  btnDrop.textContent = dropDrumsActive ? "DRUMS DROPPED (Tap to Bring Back)" : "DROP DRUMS (Breakdown)";
+}});
+
+const btnUnder = document.getElementById("btnUnderwater");
+if (btnUnder) btnUnder.addEventListener("click", () => {{
+  underwaterActive = !underwaterActive;
+  btnUnder.classList.toggle("active", underwaterActive);
+  if (masterFilter && audioCtx) {{
+    masterFilter.frequency.setTargetAtTime(underwaterActive ? 540 : 18500, audioCtx.currentTime, 0.06);
+    masterFilter.Q.setTargetAtTime(underwaterActive ? 2.2 : 0.7, audioCtx.currentTime, 0.06);
+  }}
+}});
+
+const btnReload = document.getElementById("btnReload");
+if (btnReload) btnReload.addEventListener("click", () => {{
+  dropDrumsActive = false;
+  if (btnDrop) {{ btnDrop.classList.remove("active"); btnDrop.textContent = "DROP DRUMS (Breakdown)"; }}
+  startPlayback(false);
+  highlightTeleLine(0);
+}});
+
+const btnBounceBeat = document.getElementById("btnBounceBeat");
+if (btnBounceBeat) btnBounceBeat.addEventListener("click", bounceBeatLoopWav);
 
 const btnFill = document.getElementById("btnFill");
 if (btnFill) btnFill.addEventListener("click", () => {{
@@ -1016,27 +1267,15 @@ if (btnFill) btnFill.addEventListener("click", () => {{
   buildGrid();
 }});
 const btnReset = document.getElementById("btnReset");
-if (btnReset) btnReset.addEventListener("click", () => {{
-  loadDrumDNA(activeDrum, false);
-  loadMelodyDNA(activeMelody);
-}});
+if (btnReset) btnReset.addEventListener("click", () => {{ loadDrumDNA(activeDrum, false); loadMelodyDNA(activeMelody); }});
 const btnClear = document.getElementById("btnClear");
 if (btnClear) btnClear.addEventListener("click", () => {{
   ["kick", "snare", "hat", "bass", "chord"].forEach(t => {{ state[t] = new Array(16).fill(0); }});
   buildGrid();
 }});
-document.getElementById("btnTeleReset").addEventListener("click", () => {{
-  teleScreen.scrollTop = 0;
-  highlightTeleLine(0);
-}});
-document.getElementById("btnFontUp").addEventListener("click", () => {{
-  teleFontSize = Math.min(26, teleFontSize + 2);
-  teleScreen.style.fontSize = teleFontSize + "px";
-}});
-document.getElementById("btnFontDown").addEventListener("click", () => {{
-  teleFontSize = Math.max(12, teleFontSize - 2);
-  teleScreen.style.fontSize = teleFontSize + "px";
-}});
+document.getElementById("btnTeleReset").addEventListener("click", () => {{ teleScreen.scrollTop = 0; highlightTeleLine(0); }});
+document.getElementById("btnFontUp").addEventListener("click", () => {{ teleFontSize = Math.min(26, teleFontSize + 2); teleScreen.style.fontSize = teleFontSize + "px"; }});
+document.getElementById("btnFontDown").addEventListener("click", () => {{ teleFontSize = Math.max(12, teleFontSize - 2); teleScreen.style.fontSize = teleFontSize + "px"; }});
 
 // Boot
 initSelects();
@@ -1050,4 +1289,3 @@ drawVisualizer();
 </script>
 </body>
 </html>"""
-    return html
