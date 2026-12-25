@@ -1,16 +1,22 @@
-"""Jet's Sound Rocket Studio v2 — Beat Lab Pro, AI Bars & Song Builder, Pro Vocal FX & Master Bounce."""
+"""Jet's Sound Rocket Studio v3 — Studio Kit DSP, Scale-Lock Auto-Tune, Song Vault & Master Bounce."""
 
 from __future__ import annotations
 
 import hashlib
-import hmac
 import os
 from datetime import datetime
 from typing import Any
 
 import streamlit as st
 
-from studio.beat_engine import DRUM_PRESETS, KEY_ROOT_MIDI, MELODY_PRESETS, beat_studio_html
+from studio.auth import parse_member_codes, verify_studio_pass
+from studio.beat_engine import (
+    DRUM_PRESETS,
+    KEY_ROOT_MIDI,
+    KIT_VOICINGS,
+    MELODY_PRESETS,
+    beat_studio_html,
+)
 from studio.focus_zone import binaural_zone_html
 from studio.lyric_engine import (
     DEFAULT_GEMINI_MODEL,
@@ -28,6 +34,11 @@ from studio.lyric_engine import (
     polish_draft,
     resolve_gemini_api_key,
     resolve_gemini_model,
+)
+from studio.project_vault import (
+    build_project_snapshot,
+    export_project_json,
+    import_project_json,
 )
 from studio.vocal_booth import encode_audio_b64, vocal_fx_player_html
 
@@ -54,8 +65,10 @@ def _get_secret_or_env(name: str) -> str:
 def _init_session_state() -> None:
     defaults: dict[str, Any] = {
         "studio_unlocked": False,
+        "studio_member": "",
         "drum_dna": "Aussie / UK Drill",
         "melody_dna": "Dark Operatic Strings",
+        "kit_voicing": "Heavy 808 Studio",
         "studio_key": "C Minor",
         "studio_bpm": 142,
         "song_title": "Sound Rocket Session 01",
@@ -66,6 +79,7 @@ def _init_session_state() -> None:
             "Verse 2": "",
             "Bridge / Outro": "",
         },
+        "album_vault": {},
         "teleprompter_text": DEFAULT_TELEPROMPTER,
         "ai_output": "",
         "ai_mode_label": "",
@@ -80,9 +94,26 @@ def _init_session_state() -> None:
             st.session_state[k] = v
 
 
-def _render_studio_pass_gate(required_pass: str) -> bool:
-    """Render lightweight studio pass gate when APP_PASSWORD is configured."""
-    if not required_pass:
+def _apply_project_snapshot(snap: dict[str, Any]) -> None:
+    """Load a saved or imported project snapshot into active studio session state."""
+    st.session_state["song_title"] = snap["title"]
+    st.session_state["drum_dna"] = snap["drum_dna"]
+    st.session_state["melody_dna"] = snap["melody_dna"]
+    st.session_state["kit_voicing"] = snap["kit_voicing"]
+    st.session_state["studio_key"] = snap["key_name"]
+    st.session_state["studio_bpm"] = snap["bpm"]
+    st.session_state["song_sections"] = dict(snap["sections"])
+    preferred = (
+        snap["sections"].get("Verse 1")
+        or snap["sections"].get("Hook")
+        or DEFAULT_TELEPROMPTER
+    )
+    st.session_state["teleprompter_text"] = preferred
+
+
+def _render_studio_pass_gate(valid_codes: dict[str, str], stripe_url: str) -> bool:
+    """Render studio pass gate when APP_PASSWORD or STUDIO_PASS_CODES is configured."""
+    if not valid_codes:
         return True
     if st.session_state.get("studio_unlocked"):
         return True
@@ -100,11 +131,17 @@ def _render_studio_pass_gate(required_pass: str) -> bool:
             submitted = st.form_submit_button("Unlock studio", type="primary", width="stretch")
 
         if submitted:
-            if hmac.compare_digest(entered.strip(), required_pass):
+            res = verify_studio_pass(entered, valid_codes)
+            if res["ok"]:
                 st.session_state["studio_unlocked"] = True
+                st.session_state["studio_member"] = res["member"]
                 st.rerun()
             else:
                 st.error("Wrong studio pass code. Check your message and try again.")
+
+        if stripe_url:
+            st.divider()
+            st.link_button("Get a Studio Member Pass", stripe_url, width="stretch")
     return False
 
 
@@ -117,19 +154,27 @@ st.set_page_config(
 
 _init_session_state()
 
-required_pass = _get_secret_or_env("APP_PASSWORD")
-if not _render_studio_pass_gate(required_pass):
+valid_pass_codes = parse_member_codes(
+    single_password=_get_secret_or_env("APP_PASSWORD"),
+    member_codes_raw=_get_secret_or_env("STUDIO_PASS_CODES"),
+)
+stripe_link = _get_secret_or_env("STRIPE_PAYMENT_LINK")
+
+if not _render_studio_pass_gate(valid_pass_codes, stripe_link):
     st.stop()
 
 gemini_key = resolve_gemini_api_key(_get_secret_or_env("GEMINI_API_KEY"))
 gemini_model = resolve_gemini_model()
 
 # ---------------------------------------------------------------------------
-# Sidebar — Compact Studio Console Status & Quick Presets
+# Sidebar — Console DNA, Album Vault & Portable Project Save/Load
 # ---------------------------------------------------------------------------
 with st.sidebar:
     st.subheader("🚀 Sound Rocket Console")
-    st.caption("Mix genre DNA, flip keywords into bars, lay vocal takes, and bounce master .WAV mixes.")
+    if st.session_state.get("studio_member"):
+        st.caption(f"Signed in as **{st.session_state['studio_member']}**")
+    else:
+        st.caption("Mix studio kits, flip keywords into bars, Auto-Tune vocals, and bounce master .WAV mixes.")
 
     with st.container(border=True):
         st.markdown("**Session DNA**")
@@ -137,22 +182,29 @@ with st.sidebar:
             "Drum DNA",
             list(DRUM_PRESETS.keys()),
             index=list(DRUM_PRESETS.keys()).index(st.session_state["drum_dna"]),
-            help="Drums and groove pocket loaded into Beat Lab and the Vocal Booth backing deck.",
         )
         if drum_choice != st.session_state["drum_dna"]:
             st.session_state["drum_dna"] = drum_choice
             st.session_state["studio_bpm"] = int(DRUM_PRESETS[drum_choice]["bpm"])
+            st.session_state["kit_voicing"] = DRUM_PRESETS[drum_choice].get("kit", "Heavy 808 Studio")
 
         melody_choice = st.selectbox(
             "Melody / Bass DNA",
             list(MELODY_PRESETS.keys()),
             index=list(MELODY_PRESETS.keys()).index(st.session_state["melody_dna"]),
-            help="Swap chords, synths, and 808 glides independently from your drums.",
         )
         st.session_state["melody_dna"] = melody_choice
 
+        kit_choice = st.selectbox(
+            "Studio Kit Voicing",
+            list(KIT_VOICINGS.keys()),
+            index=list(KIT_VOICINGS.keys()).index(st.session_state["kit_voicing"]),
+            help=KIT_VOICINGS[st.session_state["kit_voicing"]]["description"],
+        )
+        st.session_state["kit_voicing"] = kit_choice
+
         key_choice = st.selectbox(
-            "Key",
+            "Key (Beat + Auto-Tune)",
             list(KEY_ROOT_MIDI.keys()),
             index=list(KEY_ROOT_MIDI.keys()).index(st.session_state["studio_key"]),
         )
@@ -163,9 +215,55 @@ with st.sidebar:
             min_value=65,
             max_value=165,
             value=int(st.session_state["studio_bpm"]),
-            help="Syncs Beat Lab tempo, teleprompter pulse, and Vocal Booth slap delay.",
         )
         st.session_state["studio_bpm"] = int(bpm_val)
+
+    # Portable Album Vault (in-session track switching + .rocket.json iPhone Files backup)
+    with st.container(border=True):
+        st.markdown("**Album Vault & Project Backup**")
+        cur_snap = build_project_snapshot(
+            title=st.session_state["song_title"],
+            drum_dna=st.session_state["drum_dna"],
+            melody_dna=st.session_state["melody_dna"],
+            kit_voicing=st.session_state["kit_voicing"],
+            key_name=st.session_state["studio_key"],
+            bpm=st.session_state["studio_bpm"],
+            sections=st.session_state["song_sections"],
+        )
+        if st.button("Save track to Vault", icon=":material/save:", width="stretch"):
+            st.session_state["album_vault"][cur_snap["title"]] = cur_snap
+            st.toast(f"Saved '{cur_snap['title']}' to Album Vault!")
+
+        vault_titles = list(st.session_state["album_vault"].keys())
+        if vault_titles:
+            chosen_track = st.selectbox("Load track from Vault", vault_titles)
+            if st.button("Open selected track", width="stretch"):
+                _apply_project_snapshot(st.session_state["album_vault"][chosen_track])
+                st.toast(f"Loaded '{chosen_track}'!")
+                st.rerun()
+
+        st.download_button(
+            "Save .rocket.json to Files",
+            data=export_project_json(cur_snap).encode("utf-8"),
+            file_name=f"{cur_snap['title'].lower().replace(' ', '_')}.rocket.json",
+            mime="application/json",
+            width="stretch",
+        )
+        up_proj = st.file_uploader(
+            "Restore .rocket.json project",
+            type=["json"],
+            key="restore_rocket_proj",
+        )
+        if up_proj is not None:
+            try:
+                loaded_snap = import_project_json(up_proj.getvalue().decode("utf-8"))
+                if st.button(f"Load '{loaded_snap['title']}'", type="primary", width="stretch"):
+                    st.session_state["album_vault"][loaded_snap["title"]] = loaded_snap
+                    _apply_project_snapshot(loaded_snap)
+                    st.toast(f"Restored '{loaded_snap['title']}'!")
+                    st.rerun()
+            except Exception as exc:
+                st.error(f"Could not read project file: {exc}")
 
     verse_lines = [ln for ln in st.session_state["teleprompter_text"].splitlines() if ln.strip()]
     st.metric("Loaded booth bars", f"{len(verse_lines)} lines")
@@ -178,7 +276,7 @@ with st.sidebar:
             f"Offline studio helper active. Set `GEMINI_API_KEY` for live `{DEFAULT_GEMINI_MODEL}` bars."
         )
 
-    if required_pass:
+    if valid_pass_codes:
         if st.button("Lock studio", icon=":material/lock:", width="stretch"):
             st.session_state["studio_unlocked"] = False
             st.rerun()
@@ -188,8 +286,9 @@ with st.sidebar:
 # ---------------------------------------------------------------------------
 st.title("🚀 Jet's Sound Rocket Studio")
 st.caption(
-    f"Active rig: **{st.session_state['drum_dna']}** drums × "
-    f"**{st.session_state['melody_dna']}** · **{st.session_state['studio_key']}** · "
+    f"Track: **{st.session_state['song_title']}** · "
+    f"**{st.session_state['drum_dna']}** × **{st.session_state['melody_dna']}** · "
+    f"**{st.session_state['kit_voicing']}** · **{st.session_state['studio_key']}** · "
     f"**{st.session_state['studio_bpm']} BPM**"
 )
 
@@ -198,10 +297,10 @@ tab_beat, tab_bars, tab_booth = st.tabs(
 )
 
 # ===========================================================================
-# TAB 1: GENRE-DNA BEAT LAB PRO, DROP FX & 8-BAR WAV EXPORT
+# TAB 1: GENRE-DNA BEAT LAB v3 (3 STUDIO KITS, 808 GRIT, DROP FX & WAV EXPORT)
 # ===========================================================================
 with tab_beat:
-    col_a, col_b, col_c = st.columns([2, 2, 1], vertical_alignment="bottom")
+    col_a, col_b, col_k, col_c = st.columns([1.8, 1.8, 1.5, 1], vertical_alignment="bottom")
     with col_a:
         t1_drum = st.selectbox(
             "Mix drums from",
@@ -216,15 +315,23 @@ with tab_beat:
             index=list(MELODY_PRESETS.keys()).index(st.session_state["melody_dna"]),
             key="t1_melody_select",
         )
+    with col_k:
+        t1_kit = st.selectbox(
+            "Studio kit voicing",
+            list(KIT_VOICINGS.keys()),
+            index=list(KIT_VOICINGS.keys()).index(st.session_state["kit_voicing"]),
+            key="t1_kit_select",
+        )
     with col_c:
         if st.button("Load combo", type="primary", width="stretch"):
             st.session_state["drum_dna"] = t1_drum
             st.session_state["melody_dna"] = t1_melody
+            st.session_state["kit_voicing"] = t1_kit
             st.session_state["studio_bpm"] = int(DRUM_PRESETS[t1_drum]["bpm"])
             st.rerun()
 
     st.caption(
-        f"**Drums:** {DRUM_PRESETS[st.session_state['drum_dna']]['description']}  |  "
+        f"**Kit:** {KIT_VOICINGS[st.session_state['kit_voicing']]['description']}  |  "
         f"**Melody:** {MELODY_PRESETS[st.session_state['melody_dna']]['description']}"
     )
 
@@ -232,14 +339,15 @@ with tab_beat:
         default_drum=st.session_state["drum_dna"],
         default_melody=st.session_state["melody_dna"],
         default_key=st.session_state["studio_key"],
+        default_kit=st.session_state["kit_voicing"],
         default_bpm=st.session_state["studio_bpm"],
         teleprompter_text=st.session_state["teleprompter_text"],
         compact=False,
     )
     st.iframe(
         beat_html,
-        height=835,
-        alt="Genre-DNA Beat Mixer Pro with 808 Grit, Live Drop FX, 8-Bar WAV Export, 16-step sequencer, and BPM teleprompter",
+        height=850,
+        alt="Genre-DNA Beat Mixer v3 with 3 Studio Kit Voicings, Layered 808/Clap/Hat DSP, Drop FX, 8-Bar WAV Export, and BPM Teleprompter",
     )
 
 # ===========================================================================
@@ -457,14 +565,14 @@ with tab_bars:
                 st.markdown("  \n".join(radar_lines))
 
 # ===========================================================================
-# TAB 3: VOCAL BOOTH PRO, CUSTOM BEAT IMPORT, MASTER MIX BOUNCE & STUDIO ZONE
+# TAB 3: VOCAL BOOTH v3, SCALE-LOCK AUTO-TUNE, MASTER BOUNCE & STUDIO ZONE
 # ===========================================================================
 with tab_booth:
-    st.subheader("🎙️ Vocal Booth & Master Bounce")
+    st.subheader("🎙️ Vocal Booth, Auto-Tune & Master Bounce")
     st.caption(
         "Pop AirPods or headphones on (or flick the iPhone side Silent switch off). "
-        "Rehearse over the Beat Lab groove or import your own .mp3/.wav beat, record clean vocals, "
-        "dial in Opera Hall Reverb + Stereo Doubler, and bounce a finished **Master Mix (.WAV)**."
+        "Rehearse over the Beat Lab groove or import any .mp3/.wav beat, record clean vocals, "
+        "switch on **Scale-Lock Auto-Tune + Opera Hall Reverb + Stereo Doubler**, and bounce a finished **Master Mix (.WAV)**."
     )
 
     beat_mode = st.segmented_control(
@@ -479,14 +587,14 @@ with tab_booth:
             up_beat = st.file_uploader(
                 "Drop any producer beat from your iPhone Files or laptop",
                 type=["mp3", "wav", "m4a", "ogg"],
-                help="Decoded locally in your browser so you can mix your FX vocal right over your own beat and bounce the master .WAV.",
+                help="Decoded locally in your browser so you can mix your Auto-Tuned FX vocal over your own beat and bounce the master .WAV.",
             )
             if up_beat is not None:
                 beat_bytes = up_beat.getvalue()
                 st.session_state["custom_beat_b64"] = encode_audio_b64(beat_bytes)
                 st.session_state["custom_beat_name"] = up_beat.name
                 st.audio(beat_bytes)
-                st.success(f"Loaded custom beat: **{up_beat.name}** — it's wired into your Studio FX Rack & Master Bounce below.")
+                st.success(f"Loaded custom beat: **{up_beat.name}** — wired into Auto-Tune FX Rack & Master Bounce below.")
             elif st.session_state["custom_beat_name"]:
                 st.info(f"Active custom beat: **{st.session_state['custom_beat_name']}**")
                 if st.button("Clear custom beat"):
@@ -498,13 +606,14 @@ with tab_booth:
             default_drum=st.session_state["drum_dna"],
             default_melody=st.session_state["melody_dna"],
             default_key=st.session_state["studio_key"],
+            default_kit=st.session_state["kit_voicing"],
             default_bpm=st.session_state["studio_bpm"],
             teleprompter_text=st.session_state["teleprompter_text"],
             compact=True,
         )
         st.iframe(
             booth_beat_html,
-            height=455,
+            height=465,
             alt="Compact backing beat player and BPM-synced vocal booth teleprompter",
         )
 
@@ -544,15 +653,14 @@ with tab_booth:
                 st.session_state["last_audio_digest"] = digest
                 st.toast(f"Saved {label} to your Take Bin!")
 
-    # Take Bin & Pro Vocal FX Rack + Master WAV Bounce
     takes = st.session_state["takes"]
     if takes:
-        st.subheader("Take Bin, Pro Vocal FX & Master Bounce")
+        st.subheader("Take Bin, Scale-Lock Auto-Tune & Master Bounce")
         take_labels = [f"{i + 1}. {t['label']} ({t['time']})" for i, t in enumerate(takes)]
         sel_col, dl_col, clear_col = st.columns([2.2, 1, 0.8], vertical_alignment="bottom")
         with sel_col:
             chosen_idx = st.selectbox(
-                "Select take to A/B, mix & bounce",
+                "Select take to Auto-Tune, mix & bounce",
                 range(len(takes)),
                 index=min(st.session_state["selected_take_idx"], len(takes) - 1),
                 format_func=lambda idx: take_labels[idx],
@@ -584,19 +692,20 @@ with tab_booth:
             bpm=active_take["bpm"],
             drum_dna=st.session_state["drum_dna"],
             melody_dna=st.session_state["melody_dna"],
+            kit_voicing=st.session_state["kit_voicing"],
             key_name=st.session_state["studio_key"],
             custom_beat_b64=st.session_state["custom_beat_b64"] if use_custom else "",
             custom_beat_name=st.session_state["custom_beat_name"] if use_custom else "",
         )
         st.iframe(
             fx_html,
-            height=385,
-            alt="Pro Vocal FX Rack with Opera Hall Reverb, Stereo Doubler, Radio FX, Pocket Nudge, and 1-Click Master Mix WAV Bounce",
+            height=410,
+            alt="Pro Vocal FX & Scale-Lock Auto-Tune Rack with Opera Hall Reverb, Stereo Doubler, Pocket Nudge, and 1-Click Master Mix WAV Bounce",
         )
     else:
         st.info(
-            "No takes recorded yet. Put on AirPods/headphones, rehearsing with the beat deck above, and press the mic button to save Take 1.",
-            title="Take Bin & Master Bounce ready",
+            "No takes recorded yet. Put on AirPods/headphones, rehearse with the beat deck above, and press the mic button to save Take 1.",
+            title="Take Bin, Auto-Tune & Master Bounce ready",
         )
 
     st.divider()

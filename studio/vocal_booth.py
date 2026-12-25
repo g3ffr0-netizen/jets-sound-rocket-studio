@@ -1,4 +1,4 @@
-"""Web Audio Pro Vocal FX Rack, Custom Beat Import, Pocket Nudge, Stereo Doubler & 1-Click Master Mix WAV Bounce."""
+"""Web Audio Pro Vocal FX Rack v3: Scale-Lock Auto-Tune DSP, Custom Beat Import, Pocket Nudge & Master WAV Bounce."""
 
 from __future__ import annotations
 
@@ -6,7 +6,186 @@ import base64
 import json
 from typing import Any
 
-from studio.beat_engine import DRUM_PRESETS, KEY_ROOT_MIDI, MELODY_PRESETS
+from studio.beat_engine import DRUM_PRESETS, KEY_ROOT_MIDI, KIT_VOICINGS, MELODY_PRESETS
+
+# Pure-JS YIN pitch detector + consonant-safe Hann overlap-add Scale-Lock pitch correction.
+# Exported as a constant so Node.js unit tests can directly verify real DSP pitch shifting!
+AUTOTUNE_DSP_JS = r"""
+const MINOR_INTERVALS = [0, 2, 3, 5, 7, 8, 10];
+const CHROMATIC_INTERVALS = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11];
+
+function detectPitchYIN(frame, sampleRate, minHz, maxHz) {
+  const n = frame.length;
+  const maxLag = Math.min(Math.floor(sampleRate / minHz), Math.floor(n / 2));
+  const minLag = Math.max(8, Math.floor(sampleRate / maxHz));
+  if (maxLag <= minLag) return 0;
+
+  let energy = 0;
+  for (let i = 0; i < n; i++) energy += frame[i] * frame[i];
+  const rms = Math.sqrt(energy / n);
+  if (rms < 0.008) return 0;
+
+  const diff = new Float32Array(maxLag + 1);
+  for (let tau = minLag; tau <= maxLag; tau++) {
+    let sum = 0;
+    const limit = n - tau;
+    for (let j = 0; j < limit; j++) {
+      const d = frame[j] - frame[j + tau];
+      sum += d * d;
+    }
+    diff[tau] = sum;
+  }
+
+  const cmndf = new Float32Array(maxLag + 1);
+  cmndf[0] = 1;
+  let runningSum = 0;
+  let bestTau = -1;
+  let bestVal = 1.0;
+
+  for (let tau = 1; tau <= maxLag; tau++) {
+    runningSum += diff[tau];
+    cmndf[tau] = runningSum > 0 ? (diff[tau] * tau) / runningSum : 1.0;
+  }
+
+  // Standard YIN step 4: pick the FIRST local minimum below threshold (avoids octave sub-harmonic locks)
+  const threshold = 0.16;
+  for (let tau = minLag; tau <= maxLag; tau++) {
+    if (cmndf[tau] < threshold) {
+      while (tau + 1 <= maxLag && cmndf[tau + 1] < cmndf[tau]) tau++;
+      bestTau = tau;
+      bestVal = cmndf[tau];
+      break;
+    }
+    if (cmndf[tau] < bestVal) {
+      bestVal = cmndf[tau];
+      bestTau = tau;
+    }
+  }
+
+  if (bestTau < minLag || bestVal > 0.24) return 0;
+
+  // Parabolic interpolation around bestTau for sub-sample accuracy
+  let refinedTau = bestTau;
+  if (bestTau > minLag && bestTau < maxLag) {
+    const s0 = cmndf[bestTau - 1], s1 = cmndf[bestTau], s2 = cmndf[bestTau + 1];
+    const denom = 2 * (s0 - 2 * s1 + s2);
+    if (Math.abs(denom) > 1e-9) refinedTau = bestTau + (s0 - s2) / denom;
+  }
+  return sampleRate / refinedTau;
+}
+
+function snapMidiToScale(midiFloat, rootPitchClass, isChromatic) {
+  const allowed = isChromatic ? CHROMATIC_INTERVALS : MINOR_INTERVALS;
+  const baseOct = Math.floor(midiFloat / 12) * 12;
+  let bestNote = Math.round(midiFloat);
+  let bestDist = 999;
+  for (let octOff = -12; octOff <= 12; octOff += 12) {
+    for (let i = 0; i < allowed.length; i++) {
+      const cand = baseOct + octOff + ((rootPitchClass + allowed[i]) % 12);
+      const dist = Math.abs(cand - midiFloat);
+      if (dist < bestDist) {
+        bestDist = dist;
+        bestNote = cand;
+      }
+    }
+  }
+  return bestNote;
+}
+
+function applyScaleLockAutoTune(samples, sampleRate, rootPitchClass, strength, isChromatic) {
+  const len = samples.length;
+  if (strength <= 0.01 || len < 2048) return new Float32Array(samples);
+
+  // Step 1: Analyze voiced pitch contour f0(t) on a 256-sample grid
+  const anaWin = 1024;
+  const anaHop = 256;
+  const numFrames = Math.ceil(len / anaHop);
+  const f0Track = new Float32Array(numFrames);
+  const ratioTrack = new Float32Array(numFrames);
+  const frame = new Float32Array(anaWin);
+  let smoothRatio = 1.0;
+  const alpha = strength >= 0.95 ? 0.88 : (strength >= 0.7 ? 0.55 : 0.30);
+
+  for (let fi = 0; fi < numFrames; fi++) {
+    const start = Math.min(len - anaWin, fi * anaHop);
+    if (start < 0) { ratioTrack[fi] = 1.0; continue; }
+    for (let i = 0; i < anaWin; i++) frame[i] = samples[start + i];
+    const f0 = detectPitchYIN(frame, sampleRate, 78, 520);
+    f0Track[fi] = f0;
+
+    let targetRatio = 1.0;
+    if (f0 > 0) {
+      const midi = 69 + 12 * Math.log2(f0 / 440.0);
+      const nearest = snapMidiToScale(midi, rootPitchClass, isChromatic);
+      const correctedMidi = midi + strength * (nearest - midi);
+      targetRatio = Math.max(0.84, Math.min(1.19, Math.pow(2, (correctedMidi - midi) / 12.0)));
+    }
+    smoothRatio = smoothRatio * (1 - alpha) + targetRatio * alpha;
+    ratioTrack[fi] = f0 > 0 ? smoothRatio : 1.0;
+  }
+
+  // Step 2: Pitch-Synchronous Overlap-Add (TD-PSOLA) synthesis
+  // Spaces 2-period Hann grains at target period T_out = T_in / ratio while preserving vocal formants.
+  const out = new Float32Array(len);
+  const norm = new Float32Array(len);
+  let synPos = 0.0;
+
+  while (synPos < len) {
+    const fi = Math.min(numFrames - 1, Math.floor(synPos / anaHop));
+    const f0 = f0Track[fi];
+    const ratio = ratioTrack[fi];
+
+    if (f0 <= 0 || Math.abs(ratio - 1.0) < 0.002) {
+      // Unvoiced consonant or already dead-on pitch: pass through cleanly
+      const segLen = Math.min(anaHop, len - Math.floor(synPos));
+      const base = Math.floor(synPos);
+      for (let i = 0; i < segLen; i++) {
+        out[base + i] += samples[base + i];
+        norm[base + i] += 1.0;
+      }
+      synPos += segLen;
+      continue;
+    }
+
+    const periodIn = sampleRate / f0;
+    const periodOut = periodIn / ratio;
+    const halfWin = Math.max(32, Math.round(periodIn));
+
+    // Align analysis grain center to local positive peak near synPos for phase coherence
+    let anaCenter = Math.round(synPos);
+    const searchRad = Math.min(Math.floor(periodIn * 0.5), 160);
+    let bestPeak = anaCenter;
+    let bestAmp = -1e9;
+    const sLo = Math.max(0, anaCenter - searchRad);
+    const sHi = Math.min(len - 1, anaCenter + searchRad);
+    for (let k = sLo; k <= sHi; k++) {
+      if (samples[k] > bestAmp) {
+        bestAmp = samples[k];
+        bestPeak = k;
+      }
+    }
+    anaCenter = bestPeak;
+
+    const dstCenter = Math.round(synPos);
+    for (let k = -halfWin; k <= halfWin; k++) {
+      const srcIdx = anaCenter + k;
+      const dstIdx = dstCenter + k;
+      if (srcIdx >= 0 && srcIdx < len && dstIdx >= 0 && dstIdx < len) {
+        const w = 0.5 * (1 + Math.cos((Math.PI * k) / halfWin));
+        out[dstIdx] += samples[srcIdx] * w;
+        norm[dstIdx] += w;
+      }
+    }
+    synPos += Math.max(24, periodOut);
+  }
+
+  for (let i = 0; i < len; i++) {
+    if (norm[i] > 1e-4) out[i] = Math.max(-1, Math.min(1, out[i] / norm[i]));
+    else out[i] = samples[i];
+  }
+  return out;
+}
+"""
 
 
 def _safe_json_for_script(payload: Any) -> str:
@@ -25,13 +204,15 @@ def vocal_fx_player_html(
     bpm: int = 140,
     drum_dna: str = "Aussie / UK Drill",
     melody_dna: str = "Dark Operatic Strings",
+    kit_voicing: str = "Heavy 808 Studio",
     key_name: str = "C Minor",
     custom_beat_b64: str = "",
     custom_beat_name: str = "",
 ) -> str:
-    """Return a zero-CDN Pro Vocal FX + Beat Mix Player with OfflineAudioContext Master WAV Export."""
+    """Return a zero-CDN Pro Vocal FX + Scale-Lock Auto-Tune + Beat Mix Player with Master WAV Export."""
     drum = DRUM_PRESETS.get(drum_dna, DRUM_PRESETS["Aussie / UK Drill"])
     melody = MELODY_PRESETS.get(melody_dna, MELODY_PRESETS["Dark Operatic Strings"])
+    kit = KIT_VOICINGS.get(kit_voicing, KIT_VOICINGS["Heavy 808 Studio"])
     root_midi = KEY_ROOT_MIDI.get(key_name, 48)
 
     cfg = {
@@ -40,7 +221,10 @@ def vocal_fx_player_html(
         "bpm": max(65, min(165, int(bpm))),
         "drum": drum,
         "melody": melody,
+        "kit": kit,
+        "keyName": key_name,
         "rootMidi": root_midi,
+        "keys": KEY_ROOT_MIDI,
         "customBeatB64": custom_beat_b64 or "",
         "customBeatName": str(custom_beat_name or ""),
     }
@@ -79,7 +263,7 @@ def vocal_fx_player_html(
     padding: 14px;
     display: flex;
     flex-direction: column;
-    gap: 12px;
+    gap: 11px;
   }}
   .top {{
     display: flex;
@@ -102,25 +286,13 @@ def vocal_fx_player_html(
     cursor: pointer;
     touch-action: manipulation;
   }}
-  .btn-play {{
-    background: linear-gradient(135deg, var(--accent), #6d28d9);
-    border-color: #8b5cf6;
-  }}
-  .btn-mix {{
-    background: linear-gradient(135deg, #c2410c, #ea580c);
-    border-color: #fb923c;
-  }}
-  .btn-bounce {{
-    background: linear-gradient(135deg, #059669, #047857);
-    border-color: #34d399;
-  }}
-  .btn.playing {{
-    background: linear-gradient(135deg, #dc2626, #b91c1c);
-    border-color: #ef4444;
-  }}
+  .btn-play {{ background: linear-gradient(135deg, var(--accent), #6d28d9); border-color: #8b5cf6; }}
+  .btn-mix {{ background: linear-gradient(135deg, #c2410c, #ea580c); border-color: #fb923c; }}
+  .btn-bounce {{ background: linear-gradient(135deg, #059669, #047857); border-color: #34d399; }}
+  .btn.playing {{ background: linear-gradient(135deg, #dc2626, #b91c1c); border-color: #ef4444; }}
   canvas#meter {{
     width: 100%;
-    height: 60px;
+    height: 58px;
     background: #07090e;
     border: 1px solid var(--border);
     border-radius: 10px;
@@ -128,7 +300,7 @@ def vocal_fx_player_html(
   }}
   .fx-grid {{
     display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(155px, 1fr));
+    grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
     gap: 10px;
   }}
   .knob-card {{
@@ -139,6 +311,10 @@ def vocal_fx_player_html(
     display: flex;
     flex-direction: column;
     gap: 6px;
+  }}
+  .knob-card.tune-card {{
+    border-color: rgba(124, 58, 237, 0.55);
+    background: rgba(124, 58, 237, 0.10);
   }}
   .knob-head {{
     display: flex;
@@ -166,11 +342,7 @@ def vocal_fx_player_html(
     cursor: pointer;
   }}
   .check-pill input {{ accent-color: var(--orange); }}
-  .status-line {{
-    font-size: 11px;
-    color: #93c5fd;
-    min-height: 16px;
-  }}
+  .status-line {{ font-size: 11px; color: #93c5fd; min-height: 16px; }}
 </style>
 </head>
 <body>
@@ -187,9 +359,23 @@ def vocal_fx_player_html(
     </div>
   </div>
 
-  <canvas id="meter" width="720" height="60"></canvas>
+  <canvas id="meter" width="720" height="58"></canvas>
 
   <div class="fx-grid">
+    <div class="knob-card tune-card">
+      <div class="knob-head"><span>Auto-Tune Scale-Lock</span><strong id="tuneBadge">OFF</strong></div>
+      <select id="tuneMode">
+        <option value="0" selected>Off (Raw Natural)</option>
+        <option value="0.45">Subtle Studio Polish (45%)</option>
+        <option value="0.80">Modern Melodic Rap (80%)</option>
+        <option value="1.00">Hard Auto-Tune Snap (100%)</option>
+      </select>
+      <select id="tuneScale">
+        <option value="active" selected>Lock to Active Key</option>
+        <option value="chromatic">Chromatic (All 12 Notes)</option>
+      </select>
+    </div>
+
     <div class="knob-card">
       <div class="knob-head"><span>Studio Space</span><strong id="revVal">28%</strong></div>
       <select id="roomSelect">
@@ -228,9 +414,9 @@ def vocal_fx_player_html(
     </div>
 
     <div class="knob-card">
-      <div class="knob-head"><span>Beat Bed &amp; Pocket Sync</span><strong id="beatVal">62%</strong></div>
+      <div class="knob-head"><span>Beat Bed &amp; AirPods Sync</span><strong id="beatVal">62%</strong></div>
       <input id="beatSlider" type="range" min="0" max="100" value="62" />
-      <div class="knob-head"><span>Vocal Nudge (AirPods)</span><strong id="nudgeVal">0 ms</strong></div>
+      <div class="knob-head"><span>Vocal Nudge</span><strong id="nudgeVal">0 ms</strong></div>
       <input id="nudgeSlider" type="range" min="-250" max="250" step="10" value="0" />
     </div>
   </div>
@@ -239,14 +425,18 @@ def vocal_fx_player_html(
 
 <script>
 const CFG = {cfg_json};
-document.getElementById("takeTitle").textContent = "Pro Vocal FX Rack · " + CFG.takeLabel;
+{AUTOTUNE_DSP_JS}
+
+document.getElementById("takeTitle").textContent = "Pro Vocal FX + Auto-Tune Rack · " + CFG.takeLabel;
 document.getElementById("beatSourceSub").textContent = CFG.customBeatB64
-  ? ("Backing beat: Custom Upload (" + (CFG.customBeatName || "Uploaded Beat") + ") · Ready for Master Bounce")
-  : ("Backing beat: Active Beat Lab Groove (" + CFG.bpm + " BPM) · Ready for Master Bounce");
+  ? ("Backing: Custom Upload (" + (CFG.customBeatName || "Uploaded Beat") + ") · Active Scale: " + CFG.keyName)
+  : ("Backing: Beat Lab Groove (" + CFG.bpm + " BPM · " + CFG.keyName + ") · Master Bounce Ready");
 
 let actx = null;
 let decodedVocal = null;
 let decodedCustomBeat = null;
+let tunedCacheKey = "";
+let tunedVocalBuf = null;
 let activeVocalSrc = null;
 let activeBeatSrc = null;
 let analyser = null;
@@ -262,6 +452,9 @@ let eqPresence = null, convolver = null, doubleGain = null, radioLp = null, radi
 const btnPlay = document.getElementById("btnPlayFx");
 const btnMix = document.getElementById("btnPlayMix");
 const btnBounce = document.getElementById("btnBounceMix");
+const tuneMode = document.getElementById("tuneMode");
+const tuneScale = document.getElementById("tuneScale");
+const tuneBadge = document.getElementById("tuneBadge");
 const roomSel = document.getElementById("roomSelect");
 const revSlider = document.getElementById("revSlider");
 const revVal = document.getElementById("revVal");
@@ -289,10 +482,7 @@ function unlockAudioSync() {{
   if (actx.state === "suspended") actx.resume();
   try {{
     const silent = actx.createBuffer(1, 1, actx.sampleRate);
-    const s = actx.createBufferSource();
-    s.buffer = silent;
-    s.connect(actx.destination);
-    s.start(0);
+    const s = actx.createBufferSource(); s.buffer = silent; s.connect(actx.destination); s.start(0);
   }} catch (e) {{}}
   if (!noiseBuf) noiseBuf = makeNoiseBuf(actx);
 }}
@@ -308,14 +498,11 @@ function makeNoiseBuf(ac) {{
 function midiToFreq(m) {{ return 440 * Math.pow(2, (m - 69) / 12); }}
 
 function makeImpulse(ac, seconds, decay) {{
-  const rate = ac.sampleRate;
-  const length = Math.floor(rate * seconds);
+  const rate = ac.sampleRate, length = Math.floor(rate * seconds);
   const impulse = ac.createBuffer(2, length, rate);
   for (let ch = 0; ch < 2; ch++) {{
     const data = impulse.getChannelData(ch);
-    for (let i = 0; i < length; i++) {{
-      data[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / length, decay);
-    }}
+    for (let i = 0; i < length; i++) data[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / length, decay);
   }}
   return impulse;
 }}
@@ -326,36 +513,56 @@ function roomParams(name) {{
   return [1.3, 2.5];
 }}
 
+function getVocalBufferForPlayback(ac) {{
+  const strength = Number(tuneMode.value);
+  const scaleChoice = tuneScale.value;
+  if (strength <= 0.01) return decodedVocal;
+
+  const key = strength + "|" + scaleChoice + "|" + CFG.rootMidi;
+  if (tunedVocalBuf && tunedCacheKey === key) return tunedVocalBuf;
+
+  const rawCh = decodedVocal.getChannelData(0);
+  const rootPc = ((CFG.rootMidi % 12) + 12) % 12;
+  const isChrom = scaleChoice === "chromatic";
+  const tunedSamples = applyScaleLockAutoTune(rawCh, decodedVocal.sampleRate, rootPc, strength, isChrom);
+
+  const outBuf = ac.createBuffer(1, tunedSamples.length, decodedVocal.sampleRate);
+  outBuf.getChannelData(0).set(tunedSamples);
+  tunedVocalBuf = outBuf;
+  tunedCacheKey = key;
+  return outBuf;
+}}
+
 function trigBeatStep(ac, dest, nBuf, step, t, stepDur) {{
-  const d = CFG.drum, m = CFG.melody;
+  const d = CFG.drum, m = CFG.melody, kit = CFG.kit;
   if (d.kick[step]) {{
     const o = ac.createOscillator(), g = ac.createGain();
-    o.type = "sine"; o.frequency.setValueAtTime(155, t); o.frequency.exponentialRampToValueAtTime(44, t + 0.09);
-    g.gain.setValueAtTime(0.9, t); g.gain.exponentialRampToValueAtTime(0.001, t + 0.30);
-    o.connect(g); g.connect(dest); o.start(t); o.stop(t + 0.32);
+    o.type = "sine"; o.frequency.setValueAtTime(160, t); o.frequency.exponentialRampToValueAtTime(42, t + 0.08);
+    g.gain.setValueAtTime(0.95, t); g.gain.exponentialRampToValueAtTime(0.001, t + kit.kick_decay);
+    o.connect(g); g.connect(dest); o.start(t); o.stop(t + kit.kick_decay + 0.02);
   }}
   if (d.snare[step]) {{
     const s = ac.createBufferSource(), f = ac.createBiquadFilter(), g = ac.createGain();
-    s.buffer = nBuf; f.type = "highpass"; f.frequency.value = 1400;
-    g.gain.setValueAtTime(0.46, t); g.gain.exponentialRampToValueAtTime(0.001, t + 0.14);
-    s.connect(f); f.connect(g); g.connect(dest); s.start(t); s.stop(t + 0.15);
+    s.buffer = nBuf; f.type = "highpass"; f.frequency.value = 1600;
+    g.gain.setValueAtTime(0.48, t); g.gain.exponentialRampToValueAtTime(0.001, t + 0.15);
+    s.connect(f); f.connect(g); g.connect(dest); s.start(t); s.stop(t + 0.16);
   }}
   if (d.hat[step]) {{
     const s = ac.createBufferSource(), f = ac.createBiquadFilter(), g = ac.createGain();
-    s.buffer = nBuf; f.type = "highpass"; f.frequency.value = 6800;
+    s.buffer = nBuf; f.type = "highpass"; f.frequency.value = kit.hat_bright;
     g.gain.setValueAtTime(0.20, t); g.gain.exponentialRampToValueAtTime(0.001, t + 0.045);
     s.connect(f); f.connect(g); g.connect(dest); s.start(t); s.stop(t + 0.05);
   }}
   if (m.bass[step]) {{
     const o = ac.createOscillator(), g = ac.createGain();
     o.type = "triangle"; o.frequency.setValueAtTime(midiToFreq(CFG.rootMidi - 12 + (m.bass_notes[step] || 0)), t);
-    g.gain.setValueAtTime(0.46, t); g.gain.exponentialRampToValueAtTime(0.001, t + Math.max(0.25, stepDur * 2.2));
+    g.gain.setValueAtTime(0.48, t); g.gain.exponentialRampToValueAtTime(0.001, t + Math.max(0.25, stepDur * 2.2));
     o.connect(g); g.connect(dest); o.start(t); o.stop(t + Math.max(0.27, stepDur * 2.3));
   }}
   if (m.chord[step]) {{
     const root = CFG.rootMidi + 12 + (m.chord_roots[step] || 0);
     const f = ac.createBiquadFilter(), g = ac.createGain();
-    f.type = "lowpass"; f.frequency.value = 1650;
+    f.type = "lowpass"; f.frequency.value = 1800;
     const dur = Math.max(0.45, stepDur * 4);
     g.gain.setValueAtTime(0.001, t); g.gain.linearRampToValueAtTime(0.14, t + 0.08); g.gain.exponentialRampToValueAtTime(0.001, t + dur);
     f.connect(g); g.connect(dest);
@@ -377,71 +584,41 @@ async function decodeBase64Audio(ac, b64) {{
 }}
 
 function buildVocalChain(ac, srcNode, destNode) {{
-  const hp = ac.createBiquadFilter();
-  hp.type = "highpass";
-  hp.frequency.value = chkRadio.checked ? 360 : 85;
-
-  const lp = ac.createBiquadFilter();
-  lp.type = "lowpass";
-  lp.frequency.value = chkRadio.checked ? 2600 : 18500;
-
-  const eq = ac.createBiquadFilter();
-  eq.type = "peaking";
-  eq.frequency.value = 3400;
-  eq.Q.value = 1.1;
-  eq.gain.value = chkEq.checked ? 4.5 : 0.0;
+  const hp = ac.createBiquadFilter(); hp.type = "highpass"; hp.frequency.value = chkRadio.checked ? 360 : 85;
+  const lp = ac.createBiquadFilter(); lp.type = "lowpass"; lp.frequency.value = chkRadio.checked ? 2600 : 18500;
+  const eq = ac.createBiquadFilter(); eq.type = "peaking"; eq.frequency.value = 3400; eq.Q.value = 1.1; eq.gain.value = chkEq.checked ? 4.5 : 0.0;
 
   const comp = ac.createDynamicsCompressor();
-  comp.threshold.value = -16;
-  comp.ratio.value = 4.5;
-  comp.attack.value = 0.005;
-  comp.release.value = 0.12;
+  comp.threshold.value = -16; comp.ratio.value = 4.5; comp.attack.value = 0.005; comp.release.value = 0.12;
 
-  const dry = ac.createGain();
-  dry.gain.value = 0.92;
+  const dry = ac.createGain(); dry.gain.value = 0.92;
 
-  // Wide Hook Stereo Doubler (Haas L/R micro-spread)
   const dL = ac.createDelay(0.1); dL.delayTime.value = 0.011;
   const dR = ac.createDelay(0.1); dR.delayTime.value = 0.023;
   const merger = ac.createChannelMerger(2);
-  const dblGain = ac.createGain();
-  dblGain.gain.value = chkDouble.checked ? 0.36 : 0.0;
+  const dblGain = ac.createGain(); dblGain.gain.value = chkDouble.checked ? 0.36 : 0.0;
 
-  // Reverb Convolver
   const conv = ac.createConvolver();
   const [sec, dec] = roomParams(roomSel.value);
   conv.buffer = makeImpulse(ac, sec, dec);
-  const rGain = ac.createGain();
-  rGain.gain.value = Number(revSlider.value) / 100;
+  const rGain = ac.createGain(); rGain.gain.value = Number(revSlider.value) / 100;
 
-  // BPM Slap Delay
   const del = ac.createDelay(1.6);
   del.delayTime.value = Math.min(1.4, (60.0 / CFG.bpm) * Number(delaySub.value));
   const delFb = ac.createGain(); delFb.gain.value = 0.28;
   const delFilt = ac.createBiquadFilter(); delFilt.type = "lowpass"; delFilt.frequency.value = 2600;
-  const dlGain = ac.createGain();
-  dlGain.gain.value = Number(delSlider.value) / 100;
+  const dlGain = ac.createGain(); dlGain.gain.value = Number(delSlider.value) / 100;
 
-  const vOut = ac.createGain();
-  vOut.gain.value = Number(gainSlider.value) / 100;
+  const vOut = ac.createGain(); vOut.gain.value = Number(gainSlider.value) / 100;
 
-  srcNode.connect(hp);
-  hp.connect(lp);
-  lp.connect(eq);
-  eq.connect(comp);
-
-  comp.connect(dry);
-  dry.connect(vOut);
-
+  srcNode.connect(hp); hp.connect(lp); lp.connect(eq); eq.connect(comp);
+  comp.connect(dry); dry.connect(vOut);
   comp.connect(dL); dL.connect(merger, 0, 0);
   comp.connect(dR); dR.connect(merger, 0, 1);
   merger.connect(dblGain); dblGain.connect(vOut);
-
   comp.connect(conv); conv.connect(rGain); rGain.connect(vOut);
-
   comp.connect(del); del.connect(delFilt); delFilt.connect(delFb); delFb.connect(del);
   delFilt.connect(dlGain); dlGain.connect(vOut);
-
   vOut.connect(destNode);
   return {{ hp, lp, eq, conv, rGain, del, dlGain, dblGain, vOut }};
 }}
@@ -453,6 +630,8 @@ function updateParams() {{
   beatVal.textContent = beatSlider.value + "%";
   const nudge = Number(nudgeSlider.value);
   nudgeVal.textContent = (nudge > 0 ? "+" : "") + nudge + " ms";
+  const tVal = Number(tuneMode.value);
+  tuneBadge.textContent = tVal <= 0 ? "OFF" : (Math.round(tVal * 100) + "%");
   if (!actx) return;
   const t = actx.currentTime;
   if (revGain) revGain.gain.setTargetAtTime(Number(revSlider.value) / 100, t, 0.02);
@@ -471,30 +650,28 @@ function stopTake() {{
   if (activeVocalSrc) {{ try {{ activeVocalSrc.stop(); }} catch (e) {{}} activeVocalSrc = null; }}
   if (activeBeatSrc) {{ try {{ activeBeatSrc.stop(); }} catch (e) {{}} activeBeatSrc = null; }}
   isPlaying = false;
-  btnPlay.textContent = "Vocal Solo FX";
-  btnPlay.classList.remove("playing");
-  btnMix.textContent = "Play Beat + Vocal";
-  btnMix.classList.remove("playing");
+  btnPlay.textContent = "Vocal Solo FX"; btnPlay.classList.remove("playing");
+  btnMix.textContent = "Play Beat + Vocal"; btnMix.classList.remove("playing");
 }}
 
 async function playTake(withBeat) {{
   unlockAudioSync();
   if (isPlaying) {{ stopTake(); return; }}
-  statusLine.textContent = "Loading studio audio...";
+  statusLine.textContent = Number(tuneMode.value) > 0 ? "Locking vocals to " + CFG.keyName + " scale..." : "Loading studio audio...";
   if (!decodedVocal) decodedVocal = await decodeBase64Audio(actx, CFG.wavB64);
   if (withBeat && CFG.customBeatB64 && !decodedCustomBeat) {{
     decodedCustomBeat = await decodeBase64Audio(actx, CFG.customBeatB64);
   }}
 
+  const vocalBuf = getVocalBufferForPlayback(actx);
+
   const master = actx.createGain();
-  const limiter = actx.createDynamicsCompressor();
-  limiter.threshold.value = -3; limiter.ratio.value = 10;
-  analyser = actx.createAnalyser();
-  analyser.fftSize = 256;
+  const limiter = actx.createDynamicsCompressor(); limiter.threshold.value = -3; limiter.ratio.value = 10;
+  analyser = actx.createAnalyser(); analyser.fftSize = 256;
   master.connect(limiter); limiter.connect(analyser); analyser.connect(actx.destination);
 
   const vSrc = actx.createBufferSource();
-  vSrc.buffer = decodedVocal;
+  vSrc.buffer = vocalBuf;
   const nodes = buildVocalChain(actx, vSrc, master);
   radioHp = nodes.hp; radioLp = nodes.lp; eqPresence = nodes.eq;
   convolver = nodes.conv; revGain = nodes.rGain; delNode = nodes.del;
@@ -514,58 +691,39 @@ async function playTake(withBeat) {{
   isPlaying = true;
 
   if (withBeat) {{
-    btnMix.textContent = "Stop Mix";
-    btnMix.classList.add("playing");
+    btnMix.textContent = "Stop Mix"; btnMix.classList.add("playing");
     if (decodedCustomBeat) {{
-      const bSrc = actx.createBufferSource();
-      bSrc.buffer = decodedCustomBeat;
-      bSrc.loop = true;
-      bSrc.connect(beatBus);
-      bSrc.start(baseStart);
-      activeBeatSrc = bSrc;
+      const bSrc = actx.createBufferSource(); bSrc.buffer = decodedCustomBeat; bSrc.loop = true;
+      bSrc.connect(beatBus); bSrc.start(baseStart); activeBeatSrc = bSrc;
     }} else {{
-      beatStep = 0;
-      beatNextTime = baseStart;
+      beatStep = 0; beatNextTime = baseStart;
       const stepDur = 60.0 / CFG.bpm / 4.0;
       beatTimer = setInterval(() => {{
         if (!isPlaying) return;
         while (beatNextTime < actx.currentTime + 0.12) {{
           trigBeatStep(actx, beatBus, noiseBuf, beatStep, beatNextTime, stepDur);
-          beatNextTime += stepDur;
-          beatStep = (beatStep + 1) % 16;
+          beatNextTime += stepDur; beatStep = (beatStep + 1) % 16;
         }}
       }}, 25);
     }}
   }} else {{
-    btnPlay.textContent = "Stop Solo";
-    btnPlay.classList.add("playing");
+    btnPlay.textContent = "Stop Solo"; btnPlay.classList.add("playing");
   }}
 
-  statusLine.textContent = "";
-  vSrc.start(vocalStart, Math.min(vocalOffset, Math.max(0, decodedVocal.duration - 0.05)));
+  statusLine.textContent = Number(tuneMode.value) > 0 ? ("Auto-Tune active (" + tuneBadge.textContent + " · " + CFG.keyName + ")") : "";
+  vSrc.start(vocalStart, Math.min(vocalOffset, Math.max(0, vocalBuf.duration - 0.05)));
 }}
 
 function encodeWavStereo(audioBuffer) {{
-  const numCh = audioBuffer.numberOfChannels;
-  const len = audioBuffer.length;
-  const sr = audioBuffer.sampleRate;
+  const numCh = audioBuffer.numberOfChannels, len = audioBuffer.length, sr = audioBuffer.sampleRate;
   const dataBytes = len * numCh * 2;
-  const buf = new ArrayBuffer(44 + dataBytes);
-  const view = new DataView(buf);
+  const buf = new ArrayBuffer(44 + dataBytes), view = new DataView(buf);
   const writeStr = (off, str) => {{ for (let i = 0; i < str.length; i++) view.setUint8(off + i, str.charCodeAt(i)); }};
-  writeStr(0, "RIFF");
-  view.setUint32(4, 36 + dataBytes, true);
-  writeStr(8, "WAVE");
-  writeStr(12, "fmt ");
-  view.setUint32(16, 16, true);
-  view.setUint16(20, 1, true);
-  view.setUint16(22, numCh, true);
-  view.setUint32(24, sr, true);
-  view.setUint32(28, sr * numCh * 2, true);
-  view.setUint16(32, numCh * 2, true);
-  view.setUint16(34, 16, true);
-  writeStr(36, "data");
-  view.setUint32(40, dataBytes, true);
+  writeStr(0, "RIFF"); view.setUint32(4, 36 + dataBytes, true); writeStr(8, "WAVE");
+  writeStr(12, "fmt "); view.setUint32(16, 16, true); view.setUint16(20, 1, true);
+  view.setUint16(22, numCh, true); view.setUint32(24, sr, true); view.setUint32(28, sr * numCh * 2, true);
+  view.setUint16(32, numCh * 2, true); view.setUint16(34, 16, true);
+  writeStr(36, "data"); view.setUint32(40, dataBytes, true);
   const chData = [];
   for (let c = 0; c < numCh; c++) chData.push(audioBuffer.getChannelData(c));
   let offset = 44;
@@ -582,97 +740,78 @@ function encodeWavStereo(audioBuffer) {{
 async function bounceMasterMixWav() {{
   unlockAudioSync();
   const oldTxt = btnBounce.textContent;
-  btnBounce.textContent = "Mastering .WAV...";
-  btnBounce.disabled = true;
-  statusLine.textContent = "Rendering stereo 44.1 kHz master mix (Beat + FX Vocal)...";
+  btnBounce.textContent = "Mastering .WAV..."; btnBounce.disabled = true;
+  statusLine.textContent = "Rendering stereo 44.1 kHz master mix (Beat + Auto-Tune + FX Vocal)...";
   try {{
     if (!decodedVocal) decodedVocal = await decodeBase64Audio(actx, CFG.wavB64);
     if (CFG.customBeatB64 && !decodedCustomBeat) {{
       decodedCustomBeat = await decodeBase64Audio(actx, CFG.customBeatB64);
     }}
+    const vocalBuf = getVocalBufferForPlayback(actx);
     const sr = 44100;
     const nudgeSec = Number(nudgeSlider.value) / 1000.0;
-    const totalSec = Math.min(180, decodedVocal.duration + Math.max(0, nudgeSec) + 2.2);
+    const totalSec = Math.min(180, vocalBuf.duration + Math.max(0, nudgeSec) + 2.2);
     const OAC = window.OfflineAudioContext || window.webkitOfflineAudioContext;
     const off = new OAC(2, Math.ceil(totalSec * sr), sr);
 
     const master = off.createGain();
-    const limiter = off.createDynamicsCompressor();
-    limiter.threshold.value = -2.5; limiter.ratio.value = 12;
+    const limiter = off.createDynamicsCompressor(); limiter.threshold.value = -2.5; limiter.ratio.value = 12;
     master.connect(limiter); limiter.connect(off.destination);
 
-    // Vocal chain
     const vSrc = off.createBufferSource();
-    vSrc.buffer = decodedVocal;
+    vSrc.buffer = vocalBuf;
     buildVocalChain(off, vSrc, master);
     const vStart = 0.04 + Math.max(0, nudgeSec);
     const vOffset = Math.max(0, -nudgeSec);
-    vSrc.start(vStart, Math.min(vOffset, Math.max(0, decodedVocal.duration - 0.05)));
+    vSrc.start(vStart, Math.min(vOffset, Math.max(0, vocalBuf.duration - 0.05)));
 
-    // Beat bed
     const bGain = off.createGain();
     bGain.gain.value = (Number(beatSlider.value) / 100) * 0.72;
     bGain.connect(master);
 
     if (decodedCustomBeat) {{
-      const bSrc = off.createBufferSource();
-      bSrc.buffer = decodedCustomBeat;
-      bSrc.loop = true;
-      bSrc.connect(bGain);
-      bSrc.start(0.04);
-      bSrc.stop(totalSec - 0.05);
+      const bSrc = off.createBufferSource(); bSrc.buffer = decodedCustomBeat; bSrc.loop = true;
+      bSrc.connect(bGain); bSrc.start(0.04); bSrc.stop(totalSec - 0.05);
     }} else {{
       const nBuf = makeNoiseBuf(off);
       const stepDur = 60.0 / CFG.bpm / 4.0;
       const totalSteps = Math.ceil((totalSec - 0.4) / stepDur);
-      for (let i = 0; i < totalSteps; i++) {{
-        trigBeatStep(off, bGain, nBuf, i % 16, 0.04 + i * stepDur, stepDur);
-      }}
+      for (let i = 0; i < totalSteps; i++) trigBeatStep(off, bGain, nBuf, i % 16, 0.04 + i * stepDur, stepDur);
     }}
 
     const rendered = await off.startRendering();
     const blob = encodeWavStereo(rendered);
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
-    a.href = url;
-    a.download = "jets_sound_rocket_master_mix.wav";
-    document.body.appendChild(a);
-    a.click();
+    a.href = url; a.download = "jets_sound_rocket_master_mix.wav";
+    document.body.appendChild(a); a.click();
     setTimeout(() => {{ URL.revokeObjectURL(url); a.remove(); }}, 1800);
-    statusLine.textContent = "Master mix downloaded! Ready to share or drop into CapCut/TikTok.";
+    statusLine.textContent = "Master mix downloaded! Auto-Tune + FX + Beat baked in.";
   }} catch (err) {{
     statusLine.textContent = "Bounce hit a snag: " + String(err);
   }} finally {{
-    btnBounce.textContent = oldTxt;
-    btnBounce.disabled = false;
+    btnBounce.textContent = oldTxt; btnBounce.disabled = false;
   }}
 }}
 
 function drawMeter() {{
   requestAnimationFrame(drawMeter);
   const w = canvas.width, h = canvas.height;
-  c2d.fillStyle = "#07090e";
-  c2d.fillRect(0, 0, w, h);
-
+  c2d.fillStyle = "#07090e"; c2d.fillRect(0, 0, w, h);
   if (!analyser || !isPlaying) {{
-    c2d.strokeStyle = "#1e293b";
-    c2d.lineWidth = 2;
-    c2d.beginPath();
-    c2d.moveTo(0, h / 2);
-    c2d.lineTo(w, h / 2);
-    c2d.stroke();
+    c2d.strokeStyle = "#1e293b"; c2d.lineWidth = 2;
+    c2d.beginPath(); c2d.moveTo(0, h / 2); c2d.lineTo(w, h / 2); c2d.stroke();
     return;
   }}
   const data = new Uint8Array(analyser.fftSize);
   analyser.getByteTimeDomainData(data);
-  c2d.strokeStyle = "#f97316";
+  c2d.strokeStyle = Number(tuneMode.value) > 0 ? "#a78bfa" : "#f97316";
   c2d.lineWidth = 2.2;
   c2d.beginPath();
   const slice = w / data.length;
   for (let i = 0; i < data.length; i++) {{
     const y = (data[i] / 128.0) * (h / 2);
-    if (i === 0) c2d.moveTo(0, y);
-    else c2d.lineTo(i * slice, y);
+    if (i === 0) c2d.moveTo(0, y); else c2d.lineTo(i * slice, y);
   }}
   c2d.stroke();
 }}
@@ -680,6 +819,8 @@ function drawMeter() {{
 btnPlay.addEventListener("click", () => playTake(false));
 btnMix.addEventListener("click", () => playTake(true));
 btnBounce.addEventListener("click", bounceMasterMixWav);
+tuneMode.addEventListener("change", () => {{ tunedCacheKey = ""; updateParams(); }});
+tuneScale.addEventListener("change", () => {{ tunedCacheKey = ""; updateParams(); }});
 revSlider.addEventListener("input", updateParams);
 delSlider.addEventListener("input", updateParams);
 delaySub.addEventListener("change", updateParams);
