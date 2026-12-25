@@ -3,10 +3,73 @@
 from __future__ import annotations
 
 import base64
+import io
 import json
+import struct
+import wave
 from typing import Any
 
 from studio.beat_engine import DRUM_PRESETS, KEY_ROOT_MIDI, KIT_VOICINGS, MELODY_PRESETS
+from studio.billing import FREE_AUTOTUNE_PREVIEW_SECONDS
+
+PREFERRED_RECORDER_MIMES: tuple[str, ...] = (
+    "audio/mp4",
+    "audio/aac",
+    "audio/webm",
+)
+
+
+def inspect_vocal_bytes(raw_bytes: bytes, filename: str = "") -> dict[str, Any]:
+    """Inspect uploaded/recorded vocal audio bytes (WAV/MP4/AAC/WEBM) for validity & non-silence."""
+    if not raw_bytes or len(raw_bytes) < 64:
+        return {"ok": False, "format": "unknown", "peak": 0.0, "reason": "Audio capture was empty."}
+
+    header = raw_bytes[:16]
+    ext = (filename.rsplit(".", 1)[-1].lower() if "." in filename else "")
+    fmt = "unknown"
+    if header.startswith(b"RIFF") and header[8:12] == b"WAVE":
+        fmt = "audio/wav"
+    elif header[4:8] == b"ftyp" or ext in ("mp4", "m4a"):
+        fmt = "audio/mp4"
+    elif header[:2] in (b"\xff\xf1", b"\xff\xf9") or ext == "aac":
+        fmt = "audio/aac"
+    elif header.startswith(b"\x1a\x45\xdf\xa3") or ext == "webm":
+        fmt = "audio/webm"
+    elif header.startswith(b"ID3") or header[:2] == b"\xff\xfb" or ext == "mp3":
+        fmt = "audio/mpeg"
+
+    peak = 1.0
+    duration_s: float | None = None
+    if fmt == "audio/wav":
+        try:
+            with wave.open(io.BytesIO(raw_bytes), "rb") as wf:
+                nframes = wf.getnframes()
+                sr = wf.getframerate() or 44100
+                sampwidth = wf.getsampwidth()
+                duration_s = round(nframes / float(sr), 2)
+                frames = wf.readframes(min(nframes, sr * 20))
+                if sampwidth == 2 and frames:
+                    count = len(frames) // 2
+                    samples = struct.unpack(f"<{count}h", frames[: count * 2])
+                    peak = max((abs(s) for s in samples), default=0) / 32768.0
+                    if peak < 0.0005:
+                        return {
+                            "ok": False,
+                            "format": fmt,
+                            "peak": peak,
+                            "duration_s": duration_s,
+                            "reason": "Recording appears silent — check iPhone microphone permission or headphones.",
+                        }
+        except Exception:
+            pass
+
+    return {
+        "ok": fmt != "unknown" or len(raw_bytes) > 256,
+        "format": fmt,
+        "peak": round(float(peak), 4),
+        "duration_s": duration_s,
+        "reason": "OK",
+    }
 
 # Pure-JS YIN pitch detector + consonant-safe Hann overlap-add Scale-Lock pitch correction.
 # Exported as a constant so Node.js unit tests can directly verify real DSP pitch shifting!
@@ -92,14 +155,15 @@ function snapMidiToScale(midiFloat, rootPitchClass, isChromatic) {
   return bestNote;
 }
 
-function applyScaleLockAutoTune(samples, sampleRate, rootPitchClass, strength, isChromatic) {
+function applyScaleLockAutoTune(samples, sampleRate, rootPitchClass, strength, isChromatic, maxSeconds) {
   const len = samples.length;
   if (strength <= 0.01 || len < 2048) return new Float32Array(samples);
+  const processLen = (maxSeconds && maxSeconds > 0) ? Math.min(len, Math.floor(maxSeconds * sampleRate)) : len;
 
   // Step 1: Analyze voiced pitch contour f0(t) on a 256-sample grid
   const anaWin = 1024;
   const anaHop = 256;
-  const numFrames = Math.ceil(len / anaHop);
+  const numFrames = Math.ceil(processLen / anaHop);
   const f0Track = new Float32Array(numFrames);
   const ratioTrack = new Float32Array(numFrames);
   const frame = new Float32Array(anaWin);
@@ -107,7 +171,7 @@ function applyScaleLockAutoTune(samples, sampleRate, rootPitchClass, strength, i
   const alpha = strength >= 0.95 ? 0.88 : (strength >= 0.7 ? 0.55 : 0.30);
 
   for (let fi = 0; fi < numFrames; fi++) {
-    const start = Math.min(len - anaWin, fi * anaHop);
+    const start = Math.min(processLen - anaWin, fi * anaHop);
     if (start < 0) { ratioTrack[fi] = 1.0; continue; }
     for (let i = 0; i < anaWin; i++) frame[i] = samples[start + i];
     const f0 = detectPitchYIN(frame, sampleRate, 78, 520);
@@ -130,14 +194,13 @@ function applyScaleLockAutoTune(samples, sampleRate, rootPitchClass, strength, i
   const norm = new Float32Array(len);
   let synPos = 0.0;
 
-  while (synPos < len) {
+  while (synPos < processLen) {
     const fi = Math.min(numFrames - 1, Math.floor(synPos / anaHop));
     const f0 = f0Track[fi];
     const ratio = ratioTrack[fi];
 
     if (f0 <= 0 || Math.abs(ratio - 1.0) < 0.002) {
-      // Unvoiced consonant or already dead-on pitch: pass through cleanly
-      const segLen = Math.min(anaHop, len - Math.floor(synPos));
+      const segLen = Math.min(anaHop, processLen - Math.floor(synPos));
       const base = Math.floor(synPos);
       for (let i = 0; i < segLen; i++) {
         out[base + i] += samples[base + i];
@@ -151,13 +214,12 @@ function applyScaleLockAutoTune(samples, sampleRate, rootPitchClass, strength, i
     const periodOut = periodIn / ratio;
     const halfWin = Math.max(32, Math.round(periodIn));
 
-    // Align analysis grain center to local positive peak near synPos for phase coherence
     let anaCenter = Math.round(synPos);
     const searchRad = Math.min(Math.floor(periodIn * 0.5), 160);
     let bestPeak = anaCenter;
     let bestAmp = -1e9;
     const sLo = Math.max(0, anaCenter - searchRad);
-    const sHi = Math.min(len - 1, anaCenter + searchRad);
+    const sHi = Math.min(processLen - 1, anaCenter + searchRad);
     for (let k = sLo; k <= sHi; k++) {
       if (samples[k] > bestAmp) {
         bestAmp = samples[k];
@@ -170,7 +232,7 @@ function applyScaleLockAutoTune(samples, sampleRate, rootPitchClass, strength, i
     for (let k = -halfWin; k <= halfWin; k++) {
       const srcIdx = anaCenter + k;
       const dstIdx = dstCenter + k;
-      if (srcIdx >= 0 && srcIdx < len && dstIdx >= 0 && dstIdx < len) {
+      if (srcIdx >= 0 && srcIdx < processLen && dstIdx >= 0 && dstIdx < processLen) {
         const w = 0.5 * (1 + Math.cos((Math.PI * k) / halfWin));
         out[dstIdx] += samples[srcIdx] * w;
         norm[dstIdx] += w;
@@ -180,7 +242,7 @@ function applyScaleLockAutoTune(samples, sampleRate, rootPitchClass, strength, i
   }
 
   for (let i = 0; i < len; i++) {
-    if (norm[i] > 1e-4) out[i] = Math.max(-1, Math.min(1, out[i] / norm[i]));
+    if (i < processLen && norm[i] > 1e-4) out[i] = Math.max(-1, Math.min(1, out[i] / norm[i]));
     else out[i] = samples[i];
   }
   return out;
@@ -208,6 +270,7 @@ def vocal_fx_player_html(
     key_name: str = "C Minor",
     custom_beat_b64: str = "",
     custom_beat_name: str = "",
+    is_pro: bool = True,
 ) -> str:
     """Return a zero-CDN Pro Vocal FX + Scale-Lock Auto-Tune + Beat Mix Player with Master WAV Export."""
     drum = DRUM_PRESETS.get(drum_dna, DRUM_PRESETS["Aussie / UK Drill"])
@@ -227,8 +290,14 @@ def vocal_fx_player_html(
         "keys": KEY_ROOT_MIDI,
         "customBeatB64": custom_beat_b64 or "",
         "customBeatName": str(custom_beat_name or ""),
+        "isPro": bool(is_pro),
+        "freeAutoTuneSec": float(FREE_AUTOTUNE_PREVIEW_SECONDS),
+        "preferredMimes": list(PREFERRED_RECORDER_MIMES),
     }
     cfg_json = _safe_json_for_script(cfg)
+
+    bounce_btn_label = "Bounce Master Mix (.WAV)" if is_pro else "🔒 Master Mix .WAV (Rocket Pro)"
+    bounce_disabled = "" if is_pro else "disabled"
 
     return f"""<!doctype html>
 <html lang="en">
@@ -289,6 +358,7 @@ def vocal_fx_player_html(
   .btn-play {{ background: linear-gradient(135deg, var(--accent), #6d28d9); border-color: #8b5cf6; }}
   .btn-mix {{ background: linear-gradient(135deg, #c2410c, #ea580c); border-color: #fb923c; }}
   .btn-bounce {{ background: linear-gradient(135deg, #059669, #047857); border-color: #34d399; }}
+  .btn-bounce:disabled {{ opacity: 0.55; cursor: not-allowed; background: #1f2937; border-color: #374151; }}
   .btn.playing {{ background: linear-gradient(135deg, #dc2626, #b91c1c); border-color: #ef4444; }}
   canvas#meter {{
     width: 100%;
@@ -355,7 +425,7 @@ def vocal_fx_player_html(
     <div class="btn-row">
       <button id="btnPlayMix" class="btn btn-mix" type="button">Play Beat + Vocal</button>
       <button id="btnPlayFx" class="btn btn-play" type="button">Vocal Solo FX</button>
-      <button id="btnBounceMix" class="btn btn-bounce" type="button">Bounce Master Mix (.WAV)</button>
+      <button id="btnBounceMix" class="btn btn-bounce" type="button" {bounce_disabled}>{bounce_btn_label}</button>
     </div>
   </div>
 
@@ -414,10 +484,10 @@ def vocal_fx_player_html(
     </div>
 
     <div class="knob-card">
-      <div class="knob-head"><span>Beat Bed &amp; AirPods Sync</span><strong id="beatVal">62%</strong></div>
+      <div class="knob-head"><span>Beat Bed Level</span><strong id="beatVal">62%</strong></div>
       <input id="beatSlider" type="range" min="0" max="100" value="62" />
-      <div class="knob-head"><span>Vocal Nudge</span><strong id="nudgeVal">0 ms</strong></div>
-      <input id="nudgeSlider" type="range" min="-250" max="250" step="10" value="0" />
+      <div class="knob-head"><span>Headphone / AirPods Sync Offset</span><strong id="nudgeVal">0 ms</strong></div>
+      <input id="nudgeSlider" type="range" min="-250" max="250" step="5" value="0" />
     </div>
   </div>
   <div id="statusLine" class="status-line"></div>
@@ -427,10 +497,22 @@ def vocal_fx_player_html(
 const CFG = {cfg_json};
 {AUTOTUNE_DSP_JS}
 
+function detectSupportedRecorderMime() {{
+  if (typeof MediaRecorder === "undefined" || typeof MediaRecorder.isTypeSupported !== "function") {{
+    return "audio/wav";
+  }}
+  const candidates = CFG.preferredMimes || ["audio/mp4", "audio/aac", "audio/webm"];
+  for (let i = 0; i < candidates.length; i++) {{
+    if (MediaRecorder.isTypeSupported(candidates[i])) return candidates[i];
+  }}
+  return "audio/wav";
+}}
+
+const DETECTED_MIME = detectSupportedRecorderMime();
 document.getElementById("takeTitle").textContent = "Pro Vocal FX + Auto-Tune Rack · " + CFG.takeLabel;
-document.getElementById("beatSourceSub").textContent = CFG.customBeatB64
-  ? ("Backing: Custom Upload (" + (CFG.customBeatName || "Uploaded Beat") + ") · Active Scale: " + CFG.keyName)
-  : ("Backing: Beat Lab Groove (" + CFG.bpm + " BPM · " + CFG.keyName + ") · Master Bounce Ready");
+document.getElementById("beatSourceSub").textContent = (CFG.customBeatB64
+  ? ("Backing: Custom Upload (" + (CFG.customBeatName || "Uploaded Beat") + ") · Scale: " + CFG.keyName)
+  : ("Backing: Beat Lab (" + CFG.bpm + " BPM · " + CFG.keyName + ")")) + " · iOS/Web Codec: " + DETECTED_MIME;
 
 let actx = null;
 let decodedVocal = null;
@@ -524,7 +606,8 @@ function getVocalBufferForPlayback(ac) {{
   const rawCh = decodedVocal.getChannelData(0);
   const rootPc = ((CFG.rootMidi % 12) + 12) % 12;
   const isChrom = scaleChoice === "chromatic";
-  const tunedSamples = applyScaleLockAutoTune(rawCh, decodedVocal.sampleRate, rootPc, strength, isChrom);
+  const maxSec = CFG.isPro ? 0 : (CFG.freeAutoTuneSec || 15.0);
+  const tunedSamples = applyScaleLockAutoTune(rawCh, decodedVocal.sampleRate, rootPc, strength, isChrom, maxSec);
 
   const outBuf = ac.createBuffer(1, tunedSamples.length, decodedVocal.sampleRate);
   outBuf.getChannelData(0).set(tunedSamples);
@@ -710,7 +793,13 @@ async function playTake(withBeat) {{
     btnPlay.textContent = "Stop Solo"; btnPlay.classList.add("playing");
   }}
 
-  statusLine.textContent = Number(tuneMode.value) > 0 ? ("Auto-Tune active (" + tuneBadge.textContent + " · " + CFG.keyName + ")") : "";
+  if (Number(tuneMode.value) > 0) {{
+    statusLine.textContent = CFG.isPro
+      ? ("Auto-Tune active (" + tuneBadge.textContent + " · " + CFG.keyName + ")")
+      : ("15s Free Auto-Tune Preview (" + tuneBadge.textContent + " · " + CFG.keyName + ") — Unlock Rocket Pro for full track");
+  }} else {{
+    statusLine.textContent = "";
+  }}
   vSrc.start(vocalStart, Math.min(vocalOffset, Math.max(0, vocalBuf.duration - 0.05)));
 }}
 
@@ -738,6 +827,10 @@ function encodeWavStereo(audioBuffer) {{
 }}
 
 async function bounceMasterMixWav() {{
+  if (!CFG.isPro) {{
+    statusLine.textContent = "Master Mix (.WAV) export is part of Rocket Pro (A$5.99/mo).";
+    return;
+  }}
   unlockAudioSync();
   const oldTxt = btnBounce.textContent;
   btnBounce.textContent = "Mastering .WAV..."; btnBounce.disabled = true;
@@ -780,13 +873,34 @@ async function bounceMasterMixWav() {{
     }}
 
     const rendered = await off.startRendering();
+    // Verify non-silent buffer & gently normalize quiet iPhone mic takes before WAV encoding
+    let peak = 0;
+    for (let c = 0; c < rendered.numberOfChannels; c++) {{
+      const ch = rendered.getChannelData(c);
+      for (let i = 0; i < ch.length; i++) {{
+        const a = Math.abs(ch[i]);
+        if (a > peak) peak = a;
+      }}
+    }}
+    if (peak < 0.0005) {{
+      statusLine.textContent = "Rendered mix was silent — check your vocal recording or Beat Bed level.";
+      return;
+    }}
+    if (peak < 0.55) {{
+      const boost = Math.min(2.8, 0.85 / peak);
+      for (let c = 0; c < rendered.numberOfChannels; c++) {{
+        const ch = rendered.getChannelData(c);
+        for (let i = 0; i < ch.length; i++) ch[i] = Math.max(-0.98, Math.min(0.98, ch[i] * boost));
+      }}
+    }}
+
     const blob = encodeWavStereo(rendered);
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url; a.download = "jets_sound_rocket_master_mix.wav";
     document.body.appendChild(a); a.click();
     setTimeout(() => {{ URL.revokeObjectURL(url); a.remove(); }}, 1800);
-    statusLine.textContent = "Master mix downloaded! Auto-Tune + FX + Beat baked in.";
+    statusLine.textContent = "Master mix downloaded (" + rendered.duration.toFixed(1) + "s stereo 44.1 kHz .WAV)!";
   }} catch (err) {{
     statusLine.textContent = "Bounce hit a snag: " + String(err);
   }} finally {{

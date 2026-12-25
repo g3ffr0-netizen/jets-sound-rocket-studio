@@ -133,6 +133,24 @@ def binaural_zone_html() -> str:
     color: var(--orange);
     padding: 4px 0;
   }
+  .word-box {
+    background: #070a10;
+    border: 1px solid #263144;
+    border-radius: 10px;
+    padding: 12px 10px 16px 10px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 6px;
+  }
+  .word-watermark {
+    font-size: 10px;
+    font-weight: 800;
+    letter-spacing: 0.14em;
+    text-transform: uppercase;
+    color: #a78bfa;
+    opacity: 0.9;
+  }
   .word-display {
     font-size: 28px;
     font-weight: 900;
@@ -140,10 +158,6 @@ def binaural_zone_html() -> str:
     letter-spacing: 0.08em;
     text-transform: uppercase;
     color: #fde047;
-    background: #070a10;
-    border: 1px solid #263144;
-    border-radius: 10px;
-    padding: 18px 8px;
   }
   .sprint-goal { text-align: center; font-size: 12px; color: var(--muted); }
   .row-btns { display: flex; gap: 6px; justify-content: center; flex-wrap: wrap; }
@@ -188,7 +202,10 @@ def binaural_zone_html() -> str:
       <div class="badge">Warm-Up Drill</div>
     </div>
 
-    <div id="flashWord" class="word-display">SPOTLIGHT</div>
+    <div class="word-box">
+      <div id="flashWatermark" class="word-watermark">SOUND ROCKET · 4s FLASH</div>
+      <div id="flashWord" class="word-display">SPOTLIGHT</div>
+    </div>
     <div class="sprint-goal">Spit 1–2 bars hitting each word before it flips.</div>
 
     <div class="row-btns">
@@ -361,9 +378,10 @@ const CUE_WORDS = [
   "VELOCITY", "COASTLINE", "MIRROR", "CURTAIN", "IGNITION", "DIAMOND",
   "FREQUENCY", "SHADOW", "PRESSURE", "AFTERGLOW", "TITAN", "RESONANCE"
 ];
-let flashSec = 8;
+let flashSec = 4;
 let flashInterval = null;
 const flashEl = document.getElementById("flashWord");
+const flashMark = document.getElementById("flashWatermark");
 const btnFlash = document.getElementById("btnFlash");
 
 function pickNextWord() {
@@ -390,7 +408,8 @@ btnFlash.addEventListener("click", () => {
 document.getElementById("btnNextWord").addEventListener("click", pickNextWord);
 document.querySelectorAll("[data-sec]").forEach(btn => {
   btn.addEventListener("click", () => {
-    flashSec = Number(btn.dataset.sec || 8);
+    flashSec = Number(btn.dataset.sec || 4);
+    if (flashMark) flashMark.textContent = "SOUND ROCKET · " + flashSec + "s FLASH";
     if (flashInterval) {
       stopFlash();
       btnFlash.click();

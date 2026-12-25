@@ -164,6 +164,9 @@ KEY_ROOT_MIDI: dict[str, int] = {
 }
 
 
+from studio.billing import FREE_DRUM_PRESETS, FREE_KIT_VOICINGS, FREE_MELODY_PRESETS
+
+
 def _safe_json_for_script(payload: Any) -> str:
     return json.dumps(payload).replace("<", "\\u003c").replace(">", "\\u003e").replace("&", "\\u0026")
 
@@ -177,25 +180,31 @@ def beat_studio_html(
     default_bpm: int | None = None,
     teleprompter_text: str = "",
     compact: bool = False,
+    is_pro: bool = True,
 ) -> str:
-    """Return a zero-CDN Web Audio Beat Mixer v3 with 3 Studio Kit Voicings, Layered 808/Clap/Hat DSP, Drop FX & WAV Export."""
-    drum_choice = default_drum if default_drum in DRUM_PRESETS else "Aussie / UK Drill"
-    melody_choice = default_melody if default_melody in MELODY_PRESETS else "Dark Operatic Strings"
+    """Return a zero-CDN Web Audio Beat Mixer v3 (iPhone-ready, Free vs Rocket Pro aware)."""
+    active_drums = DRUM_PRESETS if is_pro else {k: DRUM_PRESETS[k] for k in FREE_DRUM_PRESETS if k in DRUM_PRESETS}
+    active_melodies = MELODY_PRESETS if is_pro else {k: MELODY_PRESETS[k] for k in FREE_MELODY_PRESETS if k in MELODY_PRESETS}
+    active_kits = KIT_VOICINGS if is_pro else {k: KIT_VOICINGS[k] for k in FREE_KIT_VOICINGS if k in KIT_VOICINGS}
+
+    drum_choice = default_drum if default_drum in active_drums else next(iter(active_drums))
+    melody_choice = default_melody if default_melody in active_melodies else next(iter(active_melodies))
     key_choice = default_key if default_key in KEY_ROOT_MIDI else "C Minor"
-    kit_choice = default_kit if default_kit in KIT_VOICINGS else DRUM_PRESETS[drum_choice].get("kit", "Heavy 808 Studio")
-    bpm_choice = int(default_bpm) if default_bpm is not None else int(DRUM_PRESETS[drum_choice]["bpm"])
+    kit_choice = default_kit if default_kit in active_kits else next(iter(active_kits))
+    bpm_choice = int(default_bpm) if default_bpm is not None else int(active_drums[drum_choice]["bpm"])
     bpm_choice = max(65, min(165, bpm_choice))
 
     config = {
-        "drums": DRUM_PRESETS,
-        "melodies": MELODY_PRESETS,
+        "drums": active_drums,
+        "melodies": active_melodies,
         "keys": KEY_ROOT_MIDI,
-        "kits": KIT_VOICINGS,
+        "kits": active_kits,
         "defaultDrum": drum_choice,
         "defaultMelody": melody_choice,
         "defaultKey": key_choice,
         "defaultKit": kit_choice,
         "defaultBpm": bpm_choice,
+        "isPro": bool(is_pro),
         "teleprompterText": teleprompter_text or (
             "Drop your bars in Bars & Song Builder\n"
             "Hit 'Send to Booth Teleprompter'\n"
@@ -206,18 +215,21 @@ def beat_studio_html(
     }
     config_json = _safe_json_for_script(config)
 
-    perf_and_seq = "" if compact else """
+    bounce_label = "Export 8-Bar Beat (.WAV)" if is_pro else "🔒 8-Bar .WAV Export (Rocket Pro)"
+    bounce_disabled = "" if is_pro else "disabled"
+
+    perf_and_seq = "" if compact else f"""
       <div class="perf-row">
-        <span class="perf-title">LIVE PERFORMANCE FX:</span>
-        <button id="btnDropDrums" class="perf-btn" type="button">DROP DRUMS (Breakdown)</button>
-        <button id="btnUnderwater" class="perf-btn" type="button">DARK FILTER (Underwater)</button>
+        <span class="perf-title">LIVE FX:</span>
+        <button id="btnDropDrums" class="perf-btn" type="button">DROP DRUMS</button>
+        <button id="btnUnderwater" class="perf-btn" type="button">DARK FILTER</button>
         <button id="btnReload" class="perf-btn perf-reload" type="button">RELOAD BAR 1</button>
-        <button id="btnBounceBeat" class="perf-btn perf-wav" type="button">Export 8-Bar Beat (.WAV)</button>
+        <button id="btnBounceBeat" class="perf-btn perf-wav" type="button" {bounce_disabled}>{bounce_label}</button>
       </div>
 
       <div class="seq-wrap">
         <div class="seq-head">
-          <span>16-Step Sequencer Grid (tap pads to craft your own pocket)</span>
+          <span>16-Step Sequencer (tap pads · swipe sideways on phone)</span>
           <div class="seq-actions">
             <button id="btnFill" class="mini-btn" type="button">Randomize Fill</button>
             <button id="btnReset" class="mini-btn" type="button">Reset DNA</button>
@@ -434,6 +446,20 @@ def beat_studio_html(
     background: linear-gradient(135deg, #059669, #047857);
     border-color: #34d399;
     color: #fff;
+  }}
+  .perf-wav:disabled {{
+    opacity: 0.55;
+    cursor: not-allowed;
+    background: #1f2937;
+    border-color: #374151;
+  }}
+  @media (max-width: 640px) {{
+    body {{ padding: 4px; }}
+    .deck {{ padding: 10px; }}
+    .field {{ min-width: 45%; }}
+    .transport {{ width: 100%; }}
+    .transport .btn {{ flex: 1; text-align: center; padding: 10px 10px; }}
+    .perf-wav {{ margin-left: 0; width: 100%; text-align: center; }}
   }}
   .seq-wrap {{ display: flex; flex-direction: column; gap: 8px; }}
   .seq-head {{
@@ -1198,6 +1224,8 @@ function encodeWavStereo(audioBuffer) {{
 }}
 
 async function bounceBeatLoopWav() {{
+  if (!CFG.isPro) return;
+  ensureAudio();
   const btn = document.getElementById("btnBounceBeat");
   if (!btn) return;
   const oldTxt = btn.textContent;

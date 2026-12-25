@@ -1,4 +1,4 @@
-"""Jet's Sound Rocket Studio v3 — Studio Kit DSP, Scale-Lock Auto-Tune, Song Vault & Master Bounce."""
+"""Jet's Sound Rocket Studio v3.5 — iPhone-First Beat Lab, Auto-Tune Vocal Booth, Master Bounce & Rocket Pro."""
 
 from __future__ import annotations
 
@@ -16,6 +16,17 @@ from studio.beat_engine import (
     KIT_VOICINGS,
     MELODY_PRESETS,
     beat_studio_html,
+)
+from studio.billing import (
+    FREE_DRUM_PRESETS,
+    FREE_KIT_VOICINGS,
+    FREE_MELODY_PRESETS,
+    FREE_VAULT_LIMIT,
+    RocketBillingConfig,
+    check_active_subscription_by_email,
+    create_billing_portal_session,
+    load_rocket_billing_config,
+    verify_vip_code,
 )
 from studio.focus_zone import binaural_zone_html
 from studio.lyric_engine import (
@@ -40,7 +51,7 @@ from studio.project_vault import (
     export_project_json,
     import_project_json,
 )
-from studio.vocal_booth import encode_audio_b64, vocal_fx_player_html
+from studio.vocal_booth import encode_audio_b64, inspect_vocal_bytes, vocal_fx_player_html
 
 DEFAULT_TELEPROMPTER = (
     "Headphones tight when the bass hits the floor\n"
@@ -62,10 +73,22 @@ def _get_secret_or_env(name: str) -> str:
         return ""
 
 
+def _query_param_str(name: str) -> str:
+    raw = st.query_params.get(name)
+    if isinstance(raw, list):
+        return str(raw[0] or "").strip() if raw else ""
+    return str(raw or "").strip()
+
+
 def _init_session_state() -> None:
     defaults: dict[str, Any] = {
         "studio_unlocked": False,
         "studio_member": "",
+        "is_rocket_pro": False,
+        "pro_member_email": "",
+        "pro_customer_id": "",
+        "live_portal_url": "",
+        "checkout_success_banner": False,
         "drum_dna": "Aussie / UK Drill",
         "melody_dna": "Dark Operatic Strings",
         "kit_voicing": "Heavy 808 Studio",
@@ -111,6 +134,30 @@ def _apply_project_snapshot(snap: dict[str, Any]) -> None:
     st.session_state["teleprompter_text"] = preferred
 
 
+def _unlock_rocket_pro(raw_input: str, cfg: RocketBillingConfig) -> tuple[bool, str]:
+    """Verify Jet's Studio Owner VIP code or an active/trialing Stripe Rocket Pro subscription."""
+    candidate = (raw_input or "").strip()
+    if verify_vip_code(candidate, cfg.vip_codes):
+        st.session_state["is_rocket_pro"] = True
+        st.session_state["pro_member_email"] = "Studio Owner / VIP"
+        st.session_state["pro_customer_id"] = ""
+        st.session_state["checkout_success_banner"] = False
+        return True, "Rocket Pro VIP unlocked!"
+
+    if not cfg.stripe_secret_key:
+        return False, "Stripe verification key is not configured yet."
+
+    sub = check_active_subscription_by_email(candidate, cfg.stripe_secret_key)
+    if not sub["active"]:
+        return False, "No active or trialing Rocket Pro subscription found for that email."
+
+    st.session_state["is_rocket_pro"] = True
+    st.session_state["pro_member_email"] = sub["email"]
+    st.session_state["pro_customer_id"] = sub.get("customer_id", "")
+    st.session_state["checkout_success_banner"] = False
+    return True, "Rocket Pro unlocked!"
+
+
 def _render_studio_pass_gate(valid_codes: dict[str, str], stripe_url: str) -> bool:
     """Render studio pass gate when APP_PASSWORD or STUDIO_PASS_CODES is configured."""
     if not valid_codes:
@@ -135,13 +182,16 @@ def _render_studio_pass_gate(valid_codes: dict[str, str], stripe_url: str) -> bo
             if res["ok"]:
                 st.session_state["studio_unlocked"] = True
                 st.session_state["studio_member"] = res["member"]
+                # Unlocking via Studio Owner / Member Pass automatically grants Rocket Pro
+                st.session_state["is_rocket_pro"] = True
+                st.session_state["pro_member_email"] = res["member"]
                 st.rerun()
             else:
                 st.error("Wrong studio pass code. Check your message and try again.")
 
         if stripe_url:
             st.divider()
-            st.link_button("Get a Studio Member Pass", stripe_url, width="stretch")
+            st.link_button("Get Rocket Pro — A$5.99/mo", stripe_url, width="stretch")
     return False
 
 
@@ -154,51 +204,153 @@ st.set_page_config(
 
 _init_session_state()
 
+try:
+    billing_cfg = load_rocket_billing_config(st.secrets)
+except Exception:
+    billing_cfg = load_rocket_billing_config(None)
+
 valid_pass_codes = parse_member_codes(
     single_password=_get_secret_or_env("APP_PASSWORD"),
     member_codes_raw=_get_secret_or_env("STUDIO_PASS_CODES"),
 )
-stripe_link = _get_secret_or_env("STRIPE_PAYMENT_LINK")
+stripe_link = billing_cfg.monthly_link or _get_secret_or_env("STRIPE_PAYMENT_LINK")
 
-if not _render_studio_pass_gate(valid_pass_codes, stripe_link):
-    st.stop()
+# Only require the private front-door pass gate if APP_PASSWORD/STUDIO_PASS_CODES is set AND billing isn't public freemium
+if valid_pass_codes and not billing_cfg.enabled:
+    if not _render_studio_pass_gate(valid_pass_codes, stripe_link):
+        st.stop()
+
+if billing_cfg.enabled and _query_param_str("checkout").lower() == "success":
+    st.session_state["checkout_success_banner"] = True
+    try:
+        del st.query_params["checkout"]
+    except Exception:
+        pass
+
+# Full access when billing is disabled (Jet's private mode) OR user has active Rocket Pro / VIP
+is_pro = (not billing_cfg.enabled) or bool(st.session_state.get("is_rocket_pro", False))
+
+available_drums = list(DRUM_PRESETS.keys()) if is_pro else [k for k in FREE_DRUM_PRESETS if k in DRUM_PRESETS]
+available_melodies = list(MELODY_PRESETS.keys()) if is_pro else [k for k in FREE_MELODY_PRESETS if k in MELODY_PRESETS]
+available_kits = list(KIT_VOICINGS.keys()) if is_pro else [k for k in FREE_KIT_VOICINGS if k in KIT_VOICINGS]
+
+if st.session_state["drum_dna"] not in available_drums:
+    st.session_state["drum_dna"] = available_drums[0]
+if st.session_state["melody_dna"] not in available_melodies:
+    st.session_state["melody_dna"] = available_melodies[0]
+if st.session_state["kit_voicing"] not in available_kits:
+    st.session_state["kit_voicing"] = available_kits[0]
 
 gemini_key = resolve_gemini_api_key(_get_secret_or_env("GEMINI_API_KEY"))
 gemini_model = resolve_gemini_model()
 
 # ---------------------------------------------------------------------------
-# Sidebar — Console DNA, Album Vault & Portable Project Save/Load
+# Sidebar — Console Defaults, Rocket Pro Membership & Album Vault
 # ---------------------------------------------------------------------------
 with st.sidebar:
     st.subheader("🚀 Sound Rocket Console")
     if st.session_state.get("studio_member"):
         st.caption(f"Signed in as **{st.session_state['studio_member']}**")
     else:
-        st.caption("Mix studio kits, flip keywords into bars, Auto-Tune vocals, and bounce master .WAV mixes.")
+        st.caption("iPhone-ready beat lab, AI bars, Auto-Tune vocal booth & Master .WAV bounce.")
+
+    # Rocket Pro Membership & Live Stripe Billing Portal (shown when Stripe billing is enabled)
+    if billing_cfg.enabled:
+        with st.container(border=True):
+            if is_pro:
+                who = st.session_state.get("pro_member_email") or "Rocket Pro"
+                tag = " · Sandbox" if billing_cfg.is_sandbox else ""
+                st.success(f"Signed in: **{who}**", title=f"Rocket Pro Active{tag}")
+                cust_id = str(st.session_state.get("pro_customer_id") or "").strip()
+                if cust_id and billing_cfg.stripe_secret_key:
+                    if st.button("Manage / Cancel Subscription", width="stretch", key="btn_rocket_portal"):
+                        try:
+                            pres = create_billing_portal_session(
+                                customer_id=cust_id,
+                                return_url=billing_cfg.app_url,
+                                secret_key=billing_cfg.stripe_secret_key,
+                            )
+                            if pres["ok"]:
+                                st.session_state["live_portal_url"] = pres["url"]
+                            else:
+                                st.warning(pres.get("reason") or "Could not open Billing Portal.")
+                        except Exception as exc:
+                            st.error(f"Billing Portal error: {exc}")
+                    if st.session_state.get("live_portal_url"):
+                        st.link_button(
+                            "Open Stripe Billing Portal",
+                            st.session_state["live_portal_url"],
+                            type="primary",
+                            width="stretch",
+                        )
+                elif billing_cfg.portal_url:
+                    st.link_button("Manage / Cancel Subscription", billing_cfg.portal_url, width="stretch")
+
+                if st.button("Sign out", width="stretch", key="btn_rocket_signout"):
+                    st.session_state["is_rocket_pro"] = False
+                    st.session_state["pro_member_email"] = ""
+                    st.session_state["pro_customer_id"] = ""
+                    st.session_state["live_portal_url"] = ""
+                    st.rerun()
+            else:
+                st.markdown("**Free Plan**")
+                st.caption(
+                    "Includes 3 starter Beat DNAs, 15s live Auto-Tune preview, Word Flash & Sprint Timer. "
+                    "Upgrade for full-track Auto-Tune, Master .WAV bounce, all 7 Beat DNAs & unlimited Vault."
+                )
+                if billing_cfg.monthly_link:
+                    st.link_button(
+                        "Upgrade to Rocket Pro — A$5.99/mo",
+                        billing_cfg.monthly_link,
+                        type="primary",
+                        width="stretch",
+                    )
+                with st.expander(
+                    "Already Rocket Pro / VIP? Sign In",
+                    expanded=bool(st.session_state.get("checkout_success_banner")),
+                ):
+                    with st.form("rocket_pro_signin_form"):
+                        cred_in = st.text_input(
+                            "Member email or VIP pass",
+                            placeholder="you@example.com or studio pass",
+                            key="rocket_signin_input",
+                        )
+                        go_signin = st.form_submit_button("Verify membership", width="stretch")
+                    if go_signin:
+                        try:
+                            ok, msg = _unlock_rocket_pro(cred_in, billing_cfg)
+                            if ok:
+                                st.toast(msg)
+                                st.rerun()
+                            else:
+                                st.error(msg)
+                        except Exception as exc:
+                            st.error(f"Could not verify subscription: {exc}")
 
     with st.container(border=True):
-        st.markdown("**Session DNA**")
+        st.markdown("**Default Booth DNA**")
         drum_choice = st.selectbox(
             "Drum DNA",
-            list(DRUM_PRESETS.keys()),
-            index=list(DRUM_PRESETS.keys()).index(st.session_state["drum_dna"]),
+            available_drums,
+            index=available_drums.index(st.session_state["drum_dna"]),
         )
         if drum_choice != st.session_state["drum_dna"]:
             st.session_state["drum_dna"] = drum_choice
             st.session_state["studio_bpm"] = int(DRUM_PRESETS[drum_choice]["bpm"])
-            st.session_state["kit_voicing"] = DRUM_PRESETS[drum_choice].get("kit", "Heavy 808 Studio")
+            preferred_kit = DRUM_PRESETS[drum_choice].get("kit", "Heavy 808 Studio")
+            st.session_state["kit_voicing"] = preferred_kit if preferred_kit in available_kits else available_kits[0]
 
         melody_choice = st.selectbox(
             "Melody / Bass DNA",
-            list(MELODY_PRESETS.keys()),
-            index=list(MELODY_PRESETS.keys()).index(st.session_state["melody_dna"]),
+            available_melodies,
+            index=available_melodies.index(st.session_state["melody_dna"]),
         )
         st.session_state["melody_dna"] = melody_choice
 
         kit_choice = st.selectbox(
             "Studio Kit Voicing",
-            list(KIT_VOICINGS.keys()),
-            index=list(KIT_VOICINGS.keys()).index(st.session_state["kit_voicing"]),
+            available_kits,
+            index=available_kits.index(st.session_state["kit_voicing"]),
             help=KIT_VOICINGS[st.session_state["kit_voicing"]]["description"],
         )
         st.session_state["kit_voicing"] = kit_choice
@@ -218,9 +370,9 @@ with st.sidebar:
         )
         st.session_state["studio_bpm"] = int(bpm_val)
 
-    # Portable Album Vault (in-session track switching + .rocket.json iPhone Files backup)
+    # Album Vault (1 track on Free; unlimited on Rocket Pro)
     with st.container(border=True):
-        st.markdown("**Album Vault & Project Backup**")
+        st.markdown("**Album Vault & Track Backup**")
         cur_snap = build_project_snapshot(
             title=st.session_state["song_title"],
             drum_dna=st.session_state["drum_dna"],
@@ -230,9 +382,14 @@ with st.sidebar:
             bpm=st.session_state["studio_bpm"],
             sections=st.session_state["song_sections"],
         )
+        vault_dict = st.session_state["album_vault"]
+        vault_capped = (not is_pro) and (cur_snap["title"] not in vault_dict) and (len(vault_dict) >= FREE_VAULT_LIMIT)
         if st.button("Save track to Vault", icon=":material/save:", width="stretch"):
-            st.session_state["album_vault"][cur_snap["title"]] = cur_snap
-            st.toast(f"Saved '{cur_snap['title']}' to Album Vault!")
+            if vault_capped:
+                st.warning("Free plan holds 1 saved track. Upgrade to Rocket Pro (A$5.99/mo) for unlimited Album Vault saves.")
+            else:
+                st.session_state["album_vault"][cur_snap["title"]] = cur_snap
+                st.toast(f"Saved '{cur_snap['title']}' to Album Vault!")
 
         vault_titles = list(st.session_state["album_vault"].keys())
         if vault_titles:
@@ -242,28 +399,27 @@ with st.sidebar:
                 st.toast(f"Loaded '{chosen_track}'!")
                 st.rerun()
 
-        st.download_button(
-            "Save .rocket.json to Files",
-            data=export_project_json(cur_snap).encode("utf-8"),
-            file_name=f"{cur_snap['title'].lower().replace(' ', '_')}.rocket.json",
-            mime="application/json",
-            width="stretch",
-        )
-        up_proj = st.file_uploader(
-            "Restore .rocket.json project",
-            type=["json"],
-            key="restore_rocket_proj",
-        )
-        if up_proj is not None:
-            try:
-                loaded_snap = import_project_json(up_proj.getvalue().decode("utf-8"))
-                if st.button(f"Load '{loaded_snap['title']}'", type="primary", width="stretch"):
-                    st.session_state["album_vault"][loaded_snap["title"]] = loaded_snap
-                    _apply_project_snapshot(loaded_snap)
-                    st.toast(f"Restored '{loaded_snap['title']}'!")
-                    st.rerun()
-            except Exception as exc:
-                st.error(f"Could not read project file: {exc}")
+        if is_pro:
+            st.download_button(
+                "Save track file (.rocket.json)",
+                data=export_project_json(cur_snap).encode("utf-8"),
+                file_name=f"{cur_snap['title'].lower().replace(' ', '_')}.rocket.json",
+                mime="application/json",
+                width="stretch",
+            )
+            up_proj = st.file_uploader("Restore track file (.json)", type=["json"], key="restore_rocket_proj")
+            if up_proj is not None:
+                try:
+                    loaded_snap = import_project_json(up_proj.getvalue().decode("utf-8"))
+                    if st.button(f"Load '{loaded_snap['title']}'", type="primary", width="stretch"):
+                        st.session_state["album_vault"][loaded_snap["title"]] = loaded_snap
+                        _apply_project_snapshot(loaded_snap)
+                        st.toast(f"Restored '{loaded_snap['title']}'!")
+                        st.rerun()
+                except Exception as exc:
+                    st.error(f"Could not read track file: {exc}")
+        else:
+            st.caption("Unlimited Vault saves & `.rocket.json` backups unlock with Rocket Pro.")
 
     verse_lines = [ln for ln in st.session_state["teleprompter_text"].splitlines() if ln.strip()]
     st.metric("Loaded booth bars", f"{len(verse_lines)} lines")
@@ -272,68 +428,59 @@ with st.sidebar:
     if gemini_key:
         st.success(f"Live Gemini AI ready ({gemini_model})")
     else:
-        st.info(
-            f"Offline studio helper active. Set `GEMINI_API_KEY` for live `{DEFAULT_GEMINI_MODEL}` bars."
-        )
+        st.info(f"Offline studio helper active. Set `GEMINI_API_KEY` for live `{DEFAULT_GEMINI_MODEL}` bars.")
 
-    if valid_pass_codes:
+    if valid_pass_codes and not billing_cfg.enabled:
         if st.button("Lock studio", icon=":material/lock:", width="stretch"):
             st.session_state["studio_unlocked"] = False
             st.rerun()
 
 # ---------------------------------------------------------------------------
-# Compact Mobile-Friendly Hero Header
+# Compact Mobile-Friendly Hero Header + ?checkout=success Welcome Banner
 # ---------------------------------------------------------------------------
 st.title("🚀 Jet's Sound Rocket Studio")
+tier_badge = "Rocket Pro" if (billing_cfg.enabled and is_pro) else ("Free Preview" if billing_cfg.enabled else "Private Studio")
 st.caption(
-    f"Track: **{st.session_state['song_title']}** · "
-    f"**{st.session_state['drum_dna']}** × **{st.session_state['melody_dna']}** · "
-    f"**{st.session_state['kit_voicing']}** · **{st.session_state['studio_key']}** · "
-    f"**{st.session_state['studio_bpm']} BPM**"
+    f"{tier_badge} · **{st.session_state['song_title']}** · "
+    f"**{st.session_state['studio_key']}** · **{st.session_state['studio_bpm']} BPM**"
 )
+
+if billing_cfg.enabled and (not is_pro) and st.session_state.get("checkout_success_banner"):
+    with st.container(border=True):
+        st.success(
+            "Thanks for upgrading to **Jet's Sound Rocket Pro**! Enter your checkout email below to unlock full-track Auto-Tune, Master .WAV bounce, and all 7 Beat DNAs right away.",
+            title="Welcome to Rocket Pro",
+        )
+        with st.form("rocket_welcome_unlock_form"):
+            w1, w2 = st.columns([2.4, 1.2], vertical_alignment="bottom")
+            w_email = w1.text_input("Checkout email", placeholder="you@example.com", key="rocket_welcome_email")
+            w_go = w2.form_submit_button("Unlock Rocket Pro", type="primary", width="stretch")
+        if w_go:
+            try:
+                ok, msg = _unlock_rocket_pro(w_email, billing_cfg)
+                if ok:
+                    st.toast(msg)
+                    st.rerun()
+                else:
+                    st.error(msg)
+            except Exception as exc:
+                st.error(f"Could not verify subscription: {exc}")
 
 tab_beat, tab_bars, tab_booth = st.tabs(
     ["🎛️ Beat Lab", "✍️ Bars & Song Builder", "🎙️ Vocal Booth & Zone"]
 )
 
 # ===========================================================================
-# TAB 1: GENRE-DNA BEAT LAB v3 (3 STUDIO KITS, 808 GRIT, DROP FX & WAV EXPORT)
+# TAB 1: BEAT LAB (CLEAN SINGLE-SOURCE DNA CONTROLS + AUTO-FIT MOBILE HEIGHT)
 # ===========================================================================
 with tab_beat:
-    col_a, col_b, col_k, col_c = st.columns([1.8, 1.8, 1.5, 1], vertical_alignment="bottom")
-    with col_a:
-        t1_drum = st.selectbox(
-            "Mix drums from",
-            list(DRUM_PRESETS.keys()),
-            index=list(DRUM_PRESETS.keys()).index(st.session_state["drum_dna"]),
-            key="t1_drum_select",
+    if billing_cfg.enabled and not is_pro:
+        u1, u2 = st.columns([2.6, 1.2], vertical_alignment="center")
+        u1.caption(
+            "Free tier includes 3 starter Beat DNAs + live Drop FX. Unlock all 7 Beat DNAs, 3 Studio Kits & 8-Bar `.WAV` export with **Rocket Pro (A$5.99/mo)**."
         )
-    with col_b:
-        t1_melody = st.selectbox(
-            "Mix melody / 808 from",
-            list(MELODY_PRESETS.keys()),
-            index=list(MELODY_PRESETS.keys()).index(st.session_state["melody_dna"]),
-            key="t1_melody_select",
-        )
-    with col_k:
-        t1_kit = st.selectbox(
-            "Studio kit voicing",
-            list(KIT_VOICINGS.keys()),
-            index=list(KIT_VOICINGS.keys()).index(st.session_state["kit_voicing"]),
-            key="t1_kit_select",
-        )
-    with col_c:
-        if st.button("Load combo", type="primary", width="stretch"):
-            st.session_state["drum_dna"] = t1_drum
-            st.session_state["melody_dna"] = t1_melody
-            st.session_state["kit_voicing"] = t1_kit
-            st.session_state["studio_bpm"] = int(DRUM_PRESETS[t1_drum]["bpm"])
-            st.rerun()
-
-    st.caption(
-        f"**Kit:** {KIT_VOICINGS[st.session_state['kit_voicing']]['description']}  |  "
-        f"**Melody:** {MELODY_PRESETS[st.session_state['melody_dna']]['description']}"
-    )
+        if billing_cfg.monthly_link:
+            u2.link_button("Upgrade — A$5.99/mo", billing_cfg.monthly_link, type="primary", width="stretch")
 
     beat_html = beat_studio_html(
         default_drum=st.session_state["drum_dna"],
@@ -343,11 +490,12 @@ with tab_beat:
         default_bpm=st.session_state["studio_bpm"],
         teleprompter_text=st.session_state["teleprompter_text"],
         compact=False,
+        is_pro=is_pro,
     )
     st.iframe(
         beat_html,
-        height=850,
-        alt="Genre-DNA Beat Mixer v3 with 3 Studio Kit Voicings, Layered 808/Clap/Hat DSP, Drop FX, 8-Bar WAV Export, and BPM Teleprompter",
+        height="content",
+        alt="Genre-DNA Beat Mixer with Studio Kit Voicings, 808 Grit, Drop FX, 16-step sequencer, and BPM Teleprompter",
     )
 
 # ===========================================================================
@@ -499,11 +647,7 @@ with tab_bars:
 
     with right_col:
         st.subheader("Song Builder & Rhyme Radar")
-        title_val = st.text_input(
-            "Track title",
-            value=st.session_state["song_title"],
-            key="track_title_input",
-        )
+        title_val = st.text_input("Track title", value=st.session_state["song_title"], key="track_title_input")
         st.session_state["song_title"] = title_val
 
         sec_choice = st.segmented_control(
@@ -558,21 +702,18 @@ with tab_bars:
         if active_lines:
             with st.expander("Rhyme & Cadence Radar (end-rhyme scheme + syllables)", expanded=False):
                 scheme_rows = analyze_rhyme_scheme(edited_sec)
-                radar_lines = [
-                    f"`[{r['tag']}]` `({r['syllables']:02d} syl)` {r['line']}"
-                    for r in scheme_rows
-                ]
+                radar_lines = [f"`[{r['tag']}]` `({r['syllables']:02d} syl)` {r['line']}" for r in scheme_rows]
                 st.markdown("  \n".join(radar_lines))
 
 # ===========================================================================
-# TAB 3: VOCAL BOOTH v3, SCALE-LOCK AUTO-TUNE, MASTER BOUNCE & STUDIO ZONE
+# TAB 3: IPHONE VOCAL BOOTH, SCALE-LOCK AUTO-TUNE, MASTER BOUNCE & LOCK-IN ZONE
 # ===========================================================================
 with tab_booth:
     st.subheader("🎙️ Vocal Booth, Auto-Tune & Master Bounce")
     st.caption(
-        "Pop AirPods or headphones on (or flick the iPhone side Silent switch off). "
-        "Rehearse over the Beat Lab groove or import any .mp3/.wav beat, record clean vocals, "
-        "switch on **Scale-Lock Auto-Tune + Opera Hall Reverb + Stereo Doubler**, and bounce a finished **Master Mix (.WAV)**."
+        "Pop AirPods or headphones on (or flip the iPhone side Silent switch off). "
+        "Record straight on iPhone or drop an iPhone Voice Memo (.m4a/.mp4/.wav), nudge AirPods Sync Offset, "
+        "dial in Auto-Tune + Opera Hall Reverb, and bounce a finished **Master Mix (.WAV)**."
     )
 
     beat_mode = st.segmented_control(
@@ -587,14 +728,14 @@ with tab_booth:
             up_beat = st.file_uploader(
                 "Drop any producer beat from your iPhone Files or laptop",
                 type=["mp3", "wav", "m4a", "ogg"],
-                help="Decoded locally in your browser so you can mix your Auto-Tuned FX vocal over your own beat and bounce the master .WAV.",
+                help="Decoded locally in your browser so you can mix your Auto-Tuned vocal over your own beat.",
             )
             if up_beat is not None:
                 beat_bytes = up_beat.getvalue()
                 st.session_state["custom_beat_b64"] = encode_audio_b64(beat_bytes)
                 st.session_state["custom_beat_name"] = up_beat.name
                 st.audio(beat_bytes)
-                st.success(f"Loaded custom beat: **{up_beat.name}** — wired into Auto-Tune FX Rack & Master Bounce below.")
+                st.success(f"Loaded custom beat: **{up_beat.name}** — wired into Auto-Tune FX Rack & Master Bounce.")
             elif st.session_state["custom_beat_name"]:
                 st.info(f"Active custom beat: **{st.session_state['custom_beat_name']}**")
                 if st.button("Clear custom beat"):
@@ -610,10 +751,11 @@ with tab_booth:
             default_bpm=st.session_state["studio_bpm"],
             teleprompter_text=st.session_state["teleprompter_text"],
             compact=True,
+            is_pro=is_pro,
         )
         st.iframe(
             booth_beat_html,
-            height=465,
+            height="content",
             alt="Compact backing beat player and BPM-synced vocal booth teleprompter",
         )
 
@@ -621,10 +763,10 @@ with tab_booth:
         rec_col, label_col = st.columns([2, 1], vertical_alignment="bottom")
         with rec_col:
             recorded_audio = st.audio_input(
-                "Record vocal take (44.1 kHz studio WAV)",
+                "Record vocal take (iPhone / Desktop 44.1 kHz WAV)",
                 sample_rate=44100,
                 key="vocal_mic_input",
-                help="Uses your iPhone or desktop microphone directly over HTTPS for clean 44.1 kHz WAV capture.",
+                help="Uses your iPhone or desktop mic directly over HTTPS.",
             )
         with label_col:
             custom_take_name = st.text_input(
@@ -633,25 +775,44 @@ with tab_booth:
                 key="take_label_input",
             )
 
+        imported_vocal = st.file_uploader(
+            "Or import an iPhone Voice Memo / browser vocal clip (.m4a, .mp4, .aac, .wav, .webm)",
+            type=["m4a", "mp4", "aac", "wav", "webm"],
+            key="vocal_file_import",
+        )
+
+        incoming_bytes: bytes | None = None
+        incoming_name = ""
         if recorded_audio is not None:
-            raw_wav = recorded_audio.getvalue()
-            digest = hashlib.sha256(raw_wav).hexdigest()[:16]
-            if raw_wav and digest != st.session_state["last_audio_digest"]:
-                take_num = len(st.session_state["takes"]) + 1
-                label = custom_take_name.strip() or (
-                    f"Take {take_num} ({st.session_state['drum_dna']} · {st.session_state['studio_bpm']} BPM)"
-                )
-                st.session_state["takes"].append(
-                    {
-                        "label": label,
-                        "wav_bytes": raw_wav,
-                        "bpm": st.session_state["studio_bpm"],
-                        "time": datetime.now().strftime("%H:%M:%S"),
-                    }
-                )
-                st.session_state["selected_take_idx"] = len(st.session_state["takes"]) - 1
-                st.session_state["last_audio_digest"] = digest
-                st.toast(f"Saved {label} to your Take Bin!")
+            incoming_bytes = recorded_audio.getvalue()
+            incoming_name = "mic_take.wav"
+        elif imported_vocal is not None:
+            incoming_bytes = imported_vocal.getvalue()
+            incoming_name = imported_vocal.name
+
+        if incoming_bytes:
+            digest = hashlib.sha256(incoming_bytes).hexdigest()[:16]
+            if digest != st.session_state["last_audio_digest"]:
+                check = inspect_vocal_bytes(incoming_bytes, incoming_name)
+                if not check["ok"]:
+                    st.warning(check["reason"])
+                else:
+                    take_num = len(st.session_state["takes"]) + 1
+                    label = custom_take_name.strip() or (
+                        f"Take {take_num} ({st.session_state['drum_dna']} · {st.session_state['studio_bpm']} BPM)"
+                    )
+                    st.session_state["takes"].append(
+                        {
+                            "label": label,
+                            "wav_bytes": incoming_bytes,
+                            "format": check["format"],
+                            "bpm": st.session_state["studio_bpm"],
+                            "time": datetime.now().strftime("%H:%M:%S"),
+                        }
+                    )
+                    st.session_state["selected_take_idx"] = len(st.session_state["takes"]) - 1
+                    st.session_state["last_audio_digest"] = digest
+                    st.toast(f"Saved {label} ({check['format']}) to your Take Bin!")
 
     takes = st.session_state["takes"]
     if takes:
@@ -672,10 +833,10 @@ with tab_booth:
 
         with dl_col:
             st.download_button(
-                "Raw vocal (.wav)",
+                "Raw vocal",
                 data=active_take["wav_bytes"],
                 file_name=safe_fname,
-                mime="audio/wav",
+                mime=active_take.get("format") or "audio/wav",
                 width="stretch",
             )
         with clear_col:
@@ -684,6 +845,13 @@ with tab_booth:
                 st.session_state["selected_take_idx"] = 0
                 st.session_state["last_audio_digest"] = ""
                 st.rerun()
+
+        if billing_cfg.enabled and not is_pro and billing_cfg.monthly_link:
+            st.info(
+                "Free preview includes **15s live Auto-Tune**. Upgrade to **Rocket Pro (A$5.99/mo)** for full-track Auto-Tune and 1-click **Master Mix (.WAV)** export.",
+                title="Rocket Pro Export",
+            )
+            st.link_button("Unlock Rocket Pro — A$5.99/mo (Apple Pay / Card)", billing_cfg.monthly_link, type="primary", width="stretch")
 
         use_custom = beat_mode == "Upload Custom Beat (.mp3 / .wav)" and bool(st.session_state["custom_beat_b64"])
         fx_html = vocal_fx_player_html(
@@ -696,25 +864,32 @@ with tab_booth:
             key_name=st.session_state["studio_key"],
             custom_beat_b64=st.session_state["custom_beat_b64"] if use_custom else "",
             custom_beat_name=st.session_state["custom_beat_name"] if use_custom else "",
+            is_pro=is_pro,
         )
         st.iframe(
             fx_html,
-            height=410,
-            alt="Pro Vocal FX & Scale-Lock Auto-Tune Rack with Opera Hall Reverb, Stereo Doubler, Pocket Nudge, and 1-Click Master Mix WAV Bounce",
+            height="content",
+            alt="Pro Vocal FX & Scale-Lock Auto-Tune Rack with AirPods Sync Offset and 1-Click Master Mix WAV Bounce",
         )
     else:
         st.info(
-            "No takes recorded yet. Put on AirPods/headphones, rehearse with the beat deck above, and press the mic button to save Take 1.",
+            "No takes recorded yet. Put on AirPods/headphones, rehearse with the beat deck above, and press the mic button (or upload a Voice Memo) to save Take 1.",
             title="Take Bin, Auto-Tune & Master Bounce ready",
         )
 
     st.divider()
     st.subheader("🎧 Studio Lock-In Zone & Freestyle Drill")
     st.caption(
-        "Stereo binaural focus tones, warm brown noise, vinyl crackle, Freestyle Word Flash warm-up, and a 15-minute sprint timer."
+        "Stereo binaural focus tones, warm brown noise, vinyl crackle, 4s Freestyle Word Flash warm-up, and a 15-minute sprint timer."
     )
     st.iframe(
         binaural_zone_html(),
-        height=375,
-        alt="Stereo Binaural Beats, Warm Brown Noise, Freestyle Word Flash Drill, and Studio Sprint Timer",
+        height="content",
+        alt="Stereo Binaural Beats, Warm Brown Noise, Sound Rocket 4s Freestyle Word Flash, and Studio Sprint Timer",
     )
+
+st.divider()
+st.caption(
+    "Jet's Sound Rocket Studio · iPhone-ready Web Audio beat maker & vocal booth. "
+    "Rocket Pro subscriptions can be managed or cancelled anytime via the Stripe Billing Portal."
+)
