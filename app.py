@@ -333,6 +333,7 @@ with st.sidebar:
             "Drum DNA",
             available_drums,
             index=available_drums.index(st.session_state["drum_dna"]),
+            help="Sets the starting drum rhythm and tempo (e.g., Drill, Trap, Country-Trap, Boom Bap) for Beat Lab and the Vocal Booth.",
         )
         if drum_choice != st.session_state["drum_dna"]:
             st.session_state["drum_dna"] = drum_choice
@@ -344,6 +345,7 @@ with st.sidebar:
             "Melody / Bass DNA",
             available_melodies,
             index=available_melodies.index(st.session_state["melody_dna"]),
+            help="Picks the main instrument and 808 bassline (Operatic Strings, Country Banjo, Moody Piano, G-Funk Whistle) independently from your drums.",
         )
         st.session_state["melody_dna"] = melody_choice
 
@@ -359,6 +361,7 @@ with st.sidebar:
             "Key (Beat + Auto-Tune)",
             list(KEY_ROOT_MIDI.keys()),
             index=list(KEY_ROOT_MIDI.keys()).index(st.session_state["studio_key"]),
+            help="Locks BOTH your beat's chords/808 AND the Vocal Booth Auto-Tune to the exact same musical scale so your voice always stays in tune with the beat.",
         )
         st.session_state["studio_key"] = key_choice
 
@@ -367,6 +370,7 @@ with st.sidebar:
             min_value=65,
             max_value=165,
             value=int(st.session_state["studio_bpm"]),
+            help="Speed of your song in Beats Per Minute. 78–95 BPM = chill, boom bap, or country-rap; 135–145 BPM = fast drill, grime, and trap.",
         )
         st.session_state["studio_bpm"] = int(bpm_val)
 
@@ -384,7 +388,12 @@ with st.sidebar:
         )
         vault_dict = st.session_state["album_vault"]
         vault_capped = (not is_pro) and (cur_snap["title"] not in vault_dict) and (len(vault_dict) >= FREE_VAULT_LIMIT)
-        if st.button("Save track to Vault", icon=":material/save:", width="stretch"):
+        if st.button(
+            "Save track to Vault",
+            icon=":material/save:",
+            width="stretch",
+            help="Saves your current track title, beat settings, and all 4 lyric sections in this session so you can work on multiple songs.",
+        ):
             if vault_capped:
                 st.warning("Free plan holds 1 saved track. Upgrade to Rocket Pro (A$5.99/mo) for unlimited Album Vault saves.")
             else:
@@ -406,8 +415,14 @@ with st.sidebar:
                 file_name=f"{cur_snap['title'].lower().replace(' ', '_')}.rocket.json",
                 mime="application/json",
                 width="stretch",
+                help="Downloads a tiny backup file to your phone/PC so you can reload your exact song lyrics and beat settings next week.",
             )
-            up_proj = st.file_uploader("Restore track file (.json)", type=["json"], key="restore_rocket_proj")
+            up_proj = st.file_uploader(
+                "Restore track file (.json)",
+                type=["json"],
+                key="restore_rocket_proj",
+                help="Upload a previously saved .rocket.json track file to restore your song and beat setup.",
+            )
             if up_proj is not None:
                 try:
                     loaded_snap = import_project_json(up_proj.getvalue().decode("utf-8"))
@@ -445,6 +460,35 @@ st.caption(
     f"**{st.session_state['studio_key']}** · **{st.session_state['studio_bpm']} BPM**"
 )
 
+with st.expander("📖 How to Make a Full Song in 5 Minutes (Noob-Friendly Guide)", expanded=False):
+    st.markdown(
+        "Follow these **4 simple steps** across the 3 tabs below to go from zero to a finished `.WAV` song on your phone:\n\n"
+        "1. **🎛️ Step 1 — Build Your Beat (Tab 1 · Beat Lab):**\n"
+        "   - Pick a **Drum DNA** (e.g., *Aussie / UK Drill* or *Country-Trap / Outlaw*) and a **Melody / Bass DNA** (e.g., *Dark Operatic Strings* or *Country Banjo / Twang*), then tap **Play Beat**.\n"
+        "   - Tap any colored square on the **16-Step Sequencer** to turn hits on or off, slide **808 Grit** up so the bass punches on iPhone speakers, and tap **TRIGGER BREAKDOWN** to test dramatic mid-verse drops.\n"
+        "   - *(Optional)* Tap **Export 8-Bar Beat (.WAV)** to save just the beat loop.\n\n"
+        "2. **✍️ Step 2 — Write Your Bars (Tab 2 · Bars & Song Builder):**\n"
+        "   - Type 3–6 words into **AI Lyric Co-Writer** (or paste rough notes into **Polish Freestyle**) and hit **Generate 3 bar options**.\n"
+        "   - Click **Load Opt 1 → Verse 1** (or edit the words yourself on the right), then hit **Send Verse 1 → Booth** so your words auto-scroll on screen when you record.\n\n"
+        "3. **🎙️ Step 3 — Record Your Voice (Tab 3 · Vocal Booth & Zone):**\n"
+        "   - **Pop AirPods or headphones on** (so the beat doesn't leak into your microphone — and on iPhone make sure the side Silent switch isn't orange if using speakers).\n"
+        "   - Use the **Compact Beat + Teleprompter** at the top to rehearse your flow, then press the **Red Mic Button** to record **Take 1** (or import an iPhone Voice Memo).\n\n"
+        "4. **🔥 Step 4 — Combine Beat + Voice & Download Your Song (Bottom of Tab 3):**\n"
+        "   - Once Take 1 is saved, the **Pro Vocal FX + Auto-Tune Rack** opens automatically right underneath.\n"
+        "   - Pick your **Auto-Tune** (*Subtle / Melodic / Cher-Travis*), **Voice Enhancer** (*$1k Studio Mic / Deep Drill / Hook Harmonizer / Vocoder*), **Studio Space** (*Opera Hall / Studio Plate*), and nudge **AirPods Sync Offset (ms)** if Bluetooth felt slightly late.\n"
+        "   - Tap **Play Beat + Vocal** to hear your voice sitting right on top of the beat — then tap **Bounce Master Mix (.WAV)** to combine BOTH into one finished song file saved straight to your phone!"
+    )
+    st.divider()
+    st.markdown(
+        "**Quick Knob & Button Cheat-Sheet:**  \n"
+        "- **BPM (Tempo):** Speed of the song (80–95 = chill/country/boom bap; 140+ = fast drill/trap).  \n"
+        "- **808 Grit:** Adds warm distortion so deep bass actually thumps on small phone speakers.  \n"
+        "- **Swing Pocket:** Shifts off-beat notes slightly for a human head-nod bounce instead of robotic timing.  \n"
+        "- **Hat Rolls:** Automatically adds fast trap/drill hi-hat triplets on beats 2 & 4.  \n"
+        "- **AirPods Sync Offset (ms):** Slides your vocal slightly earlier (negative ms) or later (positive ms) to fix Bluetooth lag.  \n"
+        "- **Album Vault (Left Sidebar):** Saves your track title, beat settings, and lyrics so you can switch songs or back up a `.rocket.json` file."
+    )
+
 if billing_cfg.enabled and (not is_pro) and st.session_state.get("checkout_success_banner"):
     with st.container(border=True):
         st.success(
@@ -474,6 +518,9 @@ tab_beat, tab_bars, tab_booth = st.tabs(
 # TAB 1: BEAT LAB (CLEAN SINGLE-SOURCE DNA CONTROLS + AUTO-FIT MOBILE HEIGHT)
 # ===========================================================================
 with tab_beat:
+    st.caption(
+        "**Step 1 of 4:** Pick your Drums, Melody & Studio Kit below, hit **Play Beat**, tap squares to customize the groove, then head to **✍️ Bars & Song Builder**."
+    )
     if billing_cfg.enabled and not is_pro:
         u1, u2 = st.columns([2.6, 1.2], vertical_alignment="center")
         u1.caption(
@@ -502,6 +549,9 @@ with tab_beat:
 # TAB 2: AI LYRIC CO-WRITER, FREESTYLE POLISHER, SONG BUILDER & RHYME RADAR
 # ===========================================================================
 with tab_bars:
+    st.caption(
+        "**Step 2 of 4:** Turn 3–6 keywords (or rough notes) into bars on the left, organize your Hook & Verses on the right, then tap **Send → Booth** before moving to **🎙️ Vocal Booth & Zone**."
+    )
     left_col, right_col = st.columns([1.12, 1.0], gap="large")
 
     with left_col:
@@ -515,17 +565,33 @@ with tab_bars:
 
         style_col, mood_col = st.columns(2)
         with style_col:
-            lyric_style = st.selectbox("Flow & genre pocket", STYLE_OPTIONS, index=0)
+            lyric_style = st.selectbox(
+                "Flow & genre pocket",
+                STYLE_OPTIONS,
+                index=0,
+                help="Controls the rhyme cadence and slang pocket the AI writes in (e.g., Drill, Country-Rap, Boom Bap, Opera-Rap).",
+            )
         with mood_col:
-            lyric_mood = st.selectbox("Vibe / energy", MOOD_OPTIONS, index=0)
+            lyric_mood = st.selectbox(
+                "Vibe / energy",
+                MOOD_OPTIONS,
+                index=0,
+                help="Sets the emotional tone of the bars (Confident, Dark, Reflective, Hype, or Raw).",
+            )
 
         if writer_mode == "Keywords → 3 Options":
             with st.form("kw_bars_form"):
                 raw_kw = st.text_input(
                     "Drop 3–6 keywords (comma-separated)",
                     placeholder="e.g., midnight, rocket, stage, coast, thunder",
+                    help="Type any 3 to 6 words or themes separated by commas — the AI weaves them into 3 different rap pockets.",
                 )
-                bar_count = st.segmented_control("Bars per option", [4, 8, 12, 16], default=8)
+                bar_count = st.segmented_control(
+                    "Bars per option",
+                    [4, 8, 12, 16],
+                    default=8,
+                    help="4 bars = quick hook/punchline, 8 bars = half verse, 16 bars = full classic rap verse.",
+                )
                 go_bars = st.form_submit_button("Generate 3 bar options", type="primary", width="stretch")
             if go_bars:
                 kws = parse_keywords(raw_kw)
@@ -647,7 +713,12 @@ with tab_bars:
 
     with right_col:
         st.subheader("Song Builder & Rhyme Radar")
-        title_val = st.text_input("Track title", value=st.session_state["song_title"], key="track_title_input")
+        title_val = st.text_input(
+            "Track title",
+            value=st.session_state["song_title"],
+            key="track_title_input",
+            help="Name your song — used when saving to the Album Vault or downloading your lyric sheet.",
+        )
         st.session_state["song_title"] = title_val
 
         sec_choice = st.segmented_control(
@@ -655,6 +726,7 @@ with tab_bars:
             SONG_SECTIONS,
             default=st.session_state["active_section"],
             label_visibility="collapsed",
+            help="Switch between Hook, Verse 1, Verse 2, and Bridge/Outro to build a complete song structure.",
         )
         if sec_choice and sec_choice != st.session_state["active_section"]:
             st.session_state["active_section"] = sec_choice
@@ -681,11 +753,20 @@ with tab_bars:
 
         pad_c1, pad_c2, pad_c3 = st.columns(3)
         with pad_c1:
-            if st.button(f"Send {cur_sec} → Booth", type="primary", width="stretch"):
+            if st.button(
+                f"Send {cur_sec} → Booth",
+                type="primary",
+                width="stretch",
+                help="Copies just this section onto the scrolling BPM Teleprompter in Beat Lab and the Vocal Booth.",
+            ):
                 st.session_state["teleprompter_text"] = edited_sec.strip() or DEFAULT_TELEPROMPTER
                 st.toast(f"{cur_sec} synced to Booth Teleprompter!")
         with pad_c2:
-            if st.button("Send Full Song → Booth", width="stretch"):
+            if st.button(
+                "Send Full Song → Booth",
+                width="stretch",
+                help="Combines Hook + Verse 1 + Verse 2 + Bridge/Outro together onto the Vocal Booth Teleprompter.",
+            ):
                 full_sheet = format_song_sheet(st.session_state["song_title"], st.session_state["song_sections"])
                 st.session_state["teleprompter_text"] = full_sheet
                 st.toast("Full song loaded onto Booth Teleprompter!")
@@ -697,6 +778,7 @@ with tab_bars:
                 file_name="jets_sound_rocket_song_sheet.txt",
                 mime="text/plain",
                 width="stretch",
+                help="Downloads your complete formatted lyric sheet as a plain text file.",
             )
 
         if active_lines:
@@ -773,12 +855,14 @@ with tab_booth:
                 "Take label (optional)",
                 placeholder=f"Take {len(st.session_state['takes']) + 1}",
                 key="take_label_input",
+                help="Give this recording a name (e.g., 'Hook Take 1' or 'Verse Aggressive') so it's easy to find in your Take Bin.",
             )
 
         imported_vocal = st.file_uploader(
             "Or import an iPhone Voice Memo / browser vocal clip (.m4a, .mp4, .aac, .wav, .webm)",
             type=["m4a", "mp4", "aac", "wav", "webm"],
             key="vocal_file_import",
+            help="Already recorded a vocal in Apple Voice Memos? Drop it here to add Auto-Tune, Voice Changers, Reverb & mix it over your beat.",
         )
 
         incoming_bytes: bytes | None = None
@@ -825,6 +909,7 @@ with tab_booth:
                 range(len(takes)),
                 index=min(st.session_state["selected_take_idx"], len(takes) - 1),
                 format_func=lambda idx: take_labels[idx],
+                help="Pick any saved take to A/B compare, add Auto-Tune/FX, and bounce into a finished Master Mix (.WAV).",
             )
             st.session_state["selected_take_idx"] = chosen_idx
 
@@ -838,9 +923,14 @@ with tab_booth:
                 file_name=safe_fname,
                 mime=active_take.get("format") or "audio/wav",
                 width="stretch",
+                help="Downloads just your dry, unprocessed voice recording (use 'Bounce Master Mix (.WAV)' below to download Beat + FX Voice combined!).",
             )
         with clear_col:
-            if st.button("Clear bin", width="stretch"):
+            if st.button(
+                "Clear bin",
+                width="stretch",
+                help="Clears all recorded takes from this session to start fresh.",
+            ):
                 st.session_state["takes"] = []
                 st.session_state["selected_take_idx"] = 0
                 st.session_state["last_audio_digest"] = ""

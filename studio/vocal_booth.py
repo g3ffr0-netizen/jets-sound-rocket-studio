@@ -498,8 +498,8 @@ def vocal_fx_player_html(
   <canvas id="meter" width="720" height="58"></canvas>
 
   <div class="fx-grid">
-    <div class="knob-card tune-card">
-      <div class="knob-head"><span>Auto-Tune Scale-Lock</span><strong id="tuneBadge">OFF</strong></div>
+    <div class="knob-card tune-card" title="Locks your singing/rap pitch to the active musical scale and applies creative Voice Changers (baked into Master .WAV)">
+      <div class="knob-head"><span>Auto-Tune &amp; Voice FX ⓘ</span><strong id="tuneBadge">OFF</strong></div>
       <select id="tuneMode">
         <option value="0" selected>Off (Raw Natural)</option>
         <option value="0.45">Subtle Studio Polish (45%)</option>
@@ -519,8 +519,8 @@ def vocal_fx_player_html(
       </select>
     </div>
 
-    <div class="knob-card">
-      <div class="knob-head"><span>Studio Space</span><strong id="revVal">28%</strong></div>
+    <div class="knob-card" title="Adds room echo around your voice (Dry Booth = tight rap, Studio Plate = classic pop/rap, Opera Hall = huge cinematic reverb)">
+      <div class="knob-head"><span>Studio Space ⓘ</span><strong id="revVal">28%</strong></div>
       <select id="roomSelect">
         <option value="booth">Dry Booth (0.4s)</option>
         <option value="plate" selected>Studio Plate (1.3s)</option>
@@ -529,8 +529,8 @@ def vocal_fx_player_html(
       <input id="revSlider" type="range" min="0" max="85" value="28" />
     </div>
 
-    <div class="knob-card">
-      <div class="knob-head"><span>BPM Slap Delay</span><strong id="delVal">18%</strong></div>
+    <div class="knob-card" title="Adds a rhythmic echo synced automatically to your song's BPM">
+      <div class="knob-head"><span>BPM Slap Delay ⓘ</span><strong id="delVal">18%</strong></div>
       <select id="delaySub">
         <option value="0.5" selected>1/8 Note Sync</option>
         <option value="1.0">1/4 Note Echo</option>
@@ -556,10 +556,10 @@ def vocal_fx_player_html(
       <input id="gainSlider" type="range" min="40" max="160" value="105" />
     </div>
 
-    <div class="knob-card">
-      <div class="knob-head"><span>Beat Bed Level</span><strong id="beatVal">62%</strong></div>
+    <div class="knob-card" title="Controls how loud the beat plays behind your voice, and nudges your vocal earlier (-) or later (+) to fix Bluetooth AirPods lag">
+      <div class="knob-head"><span>Beat Bed Level ⓘ</span><strong id="beatVal">62%</strong></div>
       <input id="beatSlider" type="range" min="0" max="100" value="62" />
-      <div class="knob-head"><span>Headphone / AirPods Sync Offset</span><strong id="nudgeVal">0 ms</strong></div>
+      <div class="knob-head"><span>Headphone / AirPods Sync Offset ⓘ</span><strong id="nudgeVal">0 ms</strong></div>
       <input id="nudgeSlider" type="range" min="-250" max="250" step="5" value="0" />
     </div>
   </div>

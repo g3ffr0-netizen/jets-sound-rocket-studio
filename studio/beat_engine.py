@@ -668,20 +668,20 @@ def beat_studio_html(
   </div>
 
   <div class="sliders-row">
-    <div class="slider-box">
-      <div class="slider-meta"><span>Tempo (BPM)</span><strong id="bpmVal">142</strong></div>
+    <div class="slider-box" title="Speed of the beat in Beats Per Minute (78-95 = chill/country/boom bap, 140+ = fast drill/trap)">
+      <div class="slider-meta"><span>Tempo (BPM) ⓘ</span><strong id="bpmVal">142</strong></div>
       <input id="bpmSlider" type="range" min="65" max="165" value="142" />
     </div>
-    <div class="slider-box">
-      <div class="slider-meta"><span>808 Grit (Phone Punch)</span><strong id="gritVal">52%</strong></div>
+    <div class="slider-box" title="Adds warm harmonic saturation so the 808 sub bass thumps clearly on small iPhone speakers">
+      <div class="slider-meta"><span>808 Grit (Phone Punch) ⓘ</span><strong id="gritVal">52%</strong></div>
       <input id="gritSlider" type="range" min="0" max="100" value="52" />
     </div>
-    <div class="slider-box">
-      <div class="slider-meta"><span>Swing Pocket</span><strong id="swingVal">12%</strong></div>
+    <div class="slider-box" title="Delays off-beat steps slightly for a human head-nod bounce instead of stiff robotic timing">
+      <div class="slider-meta"><span>Swing Pocket ⓘ</span><strong id="swingVal">12%</strong></div>
       <input id="swingSlider" type="range" min="0" max="35" value="12" />
     </div>
-    <div class="slider-box">
-      <div class="slider-meta"><span>Master Volume</span><strong id="volVal">82%</strong></div>
+    <div class="slider-box" title="Overall output loudness of the beat synthesizer">
+      <div class="slider-meta"><span>Master Volume ⓘ</span><strong id="volVal">82%</strong></div>
       <input id="volSlider" type="range" min="10" max="100" value="82" />
     </div>
   </div>
