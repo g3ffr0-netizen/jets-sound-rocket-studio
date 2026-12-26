@@ -259,6 +259,14 @@ def beat_studio_html(
         <button id="btnBounceBeat" class="perf-btn perf-wav" type="button" {bounce_disabled}>{bounce_label}</button>
       </div>
 
+      <div class="perf-row">
+        <span class="perf-title">DJ SFX:</span>
+        <button id="btnDjCowbell" class="perf-btn sfx-cowbell" type="button">🔔 808 COWBELL</button>
+        <button id="btnDjHorn" class="perf-btn sfx-horn" type="button">📣 DJ AIRHORN</button>
+        <button id="btnDjSiren" class="perf-btn sfx-siren" type="button">🚨 DRILL / DUB SIREN</button>
+        <button id="btnDjScratch" class="perf-btn sfx-scratch" type="button">💿 VINYL SCRATCH</button>
+      </div>
+
       <div class="seq-wrap">
         <div class="seq-head">
           <span>16-Step Sequencer (tap pads · swipe sideways on phone)</span>
@@ -374,6 +382,10 @@ def beat_studio_html(
     background: linear-gradient(135deg, #c2410c, #ea580c);
     border-color: #fb923c;
   }}
+  .sfx-cowbell {{ background: linear-gradient(135deg, #eab308, #ca8a04); border-color: #fef08a; color: #110d17; }}
+  .sfx-horn {{ background: linear-gradient(135deg, #ec4899, #be185d); border-color: #fbcfe8; color: #fff; }}
+  .sfx-siren {{ background: linear-gradient(135deg, #ef4444, #991b1b); border-color: #fca5a5; color: #fff; }}
+  .sfx-scratch {{ background: linear-gradient(135deg, #06b6d4, #0e7490); border-color: #a5f3fc; color: #082f49; }}
   .pill-toggle {{
     display: inline-flex;
     align-items: center;
@@ -1439,6 +1451,90 @@ if (btnReload) btnReload.addEventListener("click", () => {{
 }});
 const btnBounceBeat = document.getElementById("btnBounceBeat");
 if (btnBounceBeat) btnBounceBeat.addEventListener("click", bounceBeatLoopWav);
+
+function playDjCowbell() {{
+  ensureAudio();
+  const t = audioCtx.currentTime + 0.01;
+  const bp = audioCtx.createBiquadFilter();
+  bp.type = "bandpass"; bp.frequency.value = 1150; bp.Q.value = 2.6;
+  const g = audioCtx.createGain();
+  g.gain.setValueAtTime(0.6, t); g.gain.exponentialRampToValueAtTime(0.001, t + 0.22);
+  bp.connect(g); g.connect(masterGain);
+  [540, 800].forEach(freq => {{
+    const o = audioCtx.createOscillator();
+    o.type = "square"; o.frequency.setValueAtTime(freq, t);
+    o.connect(bp); o.start(t); o.stop(t + 0.23);
+  }});
+}}
+
+function playDjHorn() {{
+  ensureAudio();
+  const t = audioCtx.currentTime + 0.01;
+  [0, 0.14, 0.28].forEach((off, idx) => {{
+    const dur = idx === 2 ? 0.42 : 0.11;
+    [392, 494, 587].forEach(f => {{
+      const o = audioCtx.createOscillator(), g = audioCtx.createGain();
+      o.type = "sawtooth";
+      o.frequency.setValueAtTime(f * 0.95, t + off);
+      o.frequency.linearRampToValueAtTime(f, t + off + 0.03);
+      g.gain.setValueAtTime(0.14, t + off);
+      g.gain.exponentialRampToValueAtTime(0.001, t + off + dur);
+      o.connect(g); g.connect(masterGain);
+      if (roomBus) g.connect(roomBus);
+      o.start(t + off); o.stop(t + off + dur + 0.02);
+    }});
+  }});
+}}
+
+function playDjSiren() {{
+  ensureAudio();
+  const t = audioCtx.currentTime + 0.01;
+  // Classic UK/Aussie Drill & Dub Siren (rising + falling LFO sweep through echo!)
+  const o = audioCtx.createOscillator(), lfo = audioCtx.createOscillator(), lfoG = audioCtx.createGain(), g = audioCtx.createGain();
+  o.type = "sawtooth";
+  o.frequency.setValueAtTime(680, t);
+  o.frequency.exponentialRampToValueAtTime(1180, t + 0.35);
+  o.frequency.exponentialRampToValueAtTime(620, t + 0.72);
+  o.frequency.exponentialRampToValueAtTime(1240, t + 1.05);
+  lfo.type = "sine"; lfo.frequency.value = 8.5; lfoG.gain.value = 110;
+  lfo.connect(lfoG); lfoG.connect(o.frequency);
+  const lp = audioCtx.createBiquadFilter(); lp.type = "lowpass"; lp.frequency.value = 2400;
+  g.gain.setValueAtTime(0.001, t);
+  g.gain.linearRampToValueAtTime(0.28, t + 0.04);
+  g.gain.setValueAtTime(0.24, t + 0.85);
+  g.gain.exponentialRampToValueAtTime(0.001, t + 1.25);
+  o.connect(lp); lp.connect(g); g.connect(masterGain);
+  if (roomBus) g.connect(roomBus);
+  o.start(t); lfo.start(t); o.stop(t + 1.28); lfo.stop(t + 1.28);
+}}
+
+function playDjScratch() {{
+  ensureAudio();
+  const t = audioCtx.currentTime + 0.01;
+  // Crisp turntable wiki-wiki vinyl scratch drop
+  [0, 0.11].forEach((off, idx) => {{
+    const src = audioCtx.createBufferSource();
+    src.buffer = noiseBuffer || makeNoiseBuf(audioCtx);
+    const bp = audioCtx.createBiquadFilter();
+    bp.type = "bandpass"; bp.Q.value = 4.2;
+    bp.frequency.setValueAtTime(idx === 0 ? 500 : 1900, t + off);
+    bp.frequency.exponentialRampToValueAtTime(idx === 0 ? 2200 : 420, t + off + 0.09);
+    const g = audioCtx.createGain();
+    g.gain.setValueAtTime(0.5, t + off);
+    g.gain.exponentialRampToValueAtTime(0.001, t + off + 0.1);
+    src.connect(bp); bp.connect(g); g.connect(masterGain);
+    src.start(t + off); src.stop(t + off + 0.11);
+  }});
+}}
+
+const btnDjCowbell = document.getElementById("btnDjCowbell");
+if (btnDjCowbell) btnDjCowbell.addEventListener("click", playDjCowbell);
+const btnDjHorn = document.getElementById("btnDjHorn");
+if (btnDjHorn) btnDjHorn.addEventListener("click", playDjHorn);
+const btnDjSiren = document.getElementById("btnDjSiren");
+if (btnDjSiren) btnDjSiren.addEventListener("click", playDjSiren);
+const btnDjScratch = document.getElementById("btnDjScratch");
+if (btnDjScratch) btnDjScratch.addEventListener("click", playDjScratch);
 const btnFill = document.getElementById("btnFill");
 if (btnFill) btnFill.addEventListener("click", () => {{
   for (let s = 12; s < 16; s++) {{
