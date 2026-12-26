@@ -135,7 +135,12 @@ class TestBeatAndAudioHtml(unittest.TestCase):
             self.assertNotIn("}}", stripped, f"{label} has unescaped double close braces")
 
         self.assertIn("kitSelect", samples[0][1])
+        self.assertIn("breakdownSelect", samples[0][1])
+        self.assertIn("halftime", samples[0][1])
+        self.assertIn("snare_build", samples[0][1])
+        self.assertIn("acapella", samples[0][1])
         self.assertIn("Rocket Pro", samples[1][1])
+        self.assertIn("Breakdown Styles (Rocket Pro)", samples[1][1])
         self.assertIn("Headphone / AirPods Sync Offset", samples[3][1])
         self.assertIn("detectSupportedRecorderMime", samples[3][1])
         self.assertIn("15s Free Auto-Tune Preview", samples[4][1])

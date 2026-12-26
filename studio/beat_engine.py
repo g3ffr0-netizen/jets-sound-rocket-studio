@@ -236,11 +236,24 @@ def beat_studio_html(
 
     bounce_label = "Export 8-Bar Beat (.WAV)" if is_pro else "🔒 8-Bar .WAV Export (Rocket Pro)"
     bounce_disabled = "" if is_pro else "disabled"
+    breakdown_select_html = (
+        """<select id="breakdownSelect" class="perf-select" aria-label="Breakdown style">
+          <option value="strip" selected>Breakdown: Strip to Melody + 808</option>
+          <option value="halftime">Breakdown: Half-Time Heavy Drop</option>
+          <option value="snare_build">Breakdown: Snare Riser Build</option>
+          <option value="acapella">Breakdown: Acapella Punchline Stop</option>
+        </select>"""
+        if is_pro
+        else """<select id="breakdownSelect" class="perf-select" disabled aria-label="Breakdown style">
+          <option value="strip" selected>🔒 Breakdown Styles (Rocket Pro)</option>
+        </select>"""
+    )
 
     perf_and_seq = "" if compact else f"""
       <div class="perf-row">
         <span class="perf-title">LIVE FX:</span>
-        <button id="btnDropDrums" class="perf-btn" type="button">DROP DRUMS</button>
+        {breakdown_select_html}
+        <button id="btnDropDrums" class="perf-btn" type="button">TRIGGER BREAKDOWN</button>
         <button id="btnUnderwater" class="perf-btn" type="button">DARK FILTER</button>
         <button id="btnReload" class="perf-btn perf-reload" type="button">RELOAD BAR 1</button>
         <button id="btnBounceBeat" class="perf-btn perf-wav" type="button" {bounce_disabled}>{bounce_label}</button>
@@ -454,6 +467,18 @@ def beat_studio_html(
     cursor: pointer;
     touch-action: manipulation;
   }}
+  .perf-select {{
+    width: auto;
+    min-width: 195px;
+    background: #171e2d;
+    border: 1px solid #334155;
+    color: var(--text);
+    border-radius: 8px;
+    padding: 7px 10px;
+    font-size: 12px;
+    font-weight: 700;
+  }}
+  .perf-select:disabled {{ opacity: 0.6; cursor: not-allowed; }}
   .perf-btn.active {{
     background: linear-gradient(135deg, #ea580c, #c2410c);
     border-color: #fb923c;
@@ -479,6 +504,7 @@ def beat_studio_html(
     .transport {{ width: 100%; }}
     .transport .btn {{ flex: 1; text-align: center; padding: 10px 10px; }}
     .perf-wav {{ margin-left: 0; width: 100%; text-align: center; }}
+    .perf-select {{ width: 100%; }}
   }}
   .seq-wrap {{ display: flex; flex-direction: column; gap: 8px; }}
   .seq-head {{
@@ -727,6 +753,7 @@ let swing = 12;
 let masterVol = 0.82;
 let tripletHats = true;
 let dropDrumsActive = false;
+let breakdownMode = "strip";
 let underwaterActive = false;
 let activeKey = CFG.defaultKey;
 let activeDrum = CFG.defaultDrum;
@@ -1178,6 +1205,7 @@ function scheduleStep(step, time, stepDur) {{
   }}
 
   const kit = currentKit();
+  const snareBuildSteps = [0, 4, 8, 10, 12, 13, 14, 15];
   if (!dropDrumsActive) {{
     if (state.kick[step] && !state.muted.kick) trigKick(audioCtx, masterGain, noiseBuffer, time, kit);
     if (state.snare[step] && !state.muted.snare) trigSnare(audioCtx, masterGain, roomBus, noiseBuffer, time, kit);
@@ -1188,16 +1216,33 @@ function scheduleStep(step, time, stepDur) {{
         trigHat(audioCtx, masterGain, noiseBuffer, time + (2 * stepDur) / 3, 0.86, kit);
       }}
     }}
+    if (state.bass[step] && !state.muted.bass) trigBass808(audioCtx, masterGain, time, step, stepDur);
+    if (state.chord[step] && !state.muted.chord) trigChord(audioCtx, masterGain, roomBus, time, step, stepDur);
+  }} else if (breakdownMode === "strip") {{
+    if (state.bass[step] && !state.muted.bass) trigBass808(audioCtx, masterGain, time, step, stepDur);
+    if (state.chord[step] && !state.muted.chord) trigChord(audioCtx, masterGain, roomBus, time, step, stepDur);
+  }} else if (breakdownMode === "halftime") {{
+    if ((step === 0 || step === 10) && !state.muted.kick) trigKick(audioCtx, masterGain, noiseBuffer, time, kit);
+    if (step === 8 && !state.muted.snare) trigSnare(audioCtx, masterGain, roomBus, noiseBuffer, time, kit);
+    if (step % 4 === 0 && !state.muted.hat) trigHat(audioCtx, masterGain, noiseBuffer, time, 0.75, kit);
+    if (state.bass[step] && !state.muted.bass) trigBass808(audioCtx, masterGain, time, step, stepDur);
+    if (state.chord[step] && !state.muted.chord) trigChord(audioCtx, masterGain, roomBus, time, step, stepDur);
+  }} else if (breakdownMode === "snare_build") {{
+    if (snareBuildSteps.indexOf(step) !== -1 && !state.muted.snare) trigSnare(audioCtx, masterGain, roomBus, noiseBuffer, time, kit);
+    if (state.chord[step] && !state.muted.chord) trigChord(audioCtx, masterGain, roomBus, time, step, stepDur);
   }}
-  if (state.bass[step] && !state.muted.bass) trigBass808(audioCtx, masterGain, time, step, stepDur);
-  if (state.chord[step] && !state.muted.chord) trigChord(audioCtx, masterGain, roomBus, time, step, stepDur);
+  // breakdownMode === "acapella": all 5 tracks muted while beat-dots + teleprompter keep exact tempo
 
   const curBar = barCount + 1;
   const curBeat = Math.floor(step / 4) + 1;
   const delayMs = Math.max(0, (time - audioCtx.currentTime) * 1000);
   setTimeout(() => {{
     if (!isPlaying) return;
-    stepReadout.textContent = dropDrumsActive ? "BREAKDOWN" : ("STEP " + (step + 1));
+    if (dropDrumsActive) {{
+      stepReadout.textContent = breakdownMode === "halftime" ? "HALF-TIME" : (breakdownMode === "snare_build" ? "SNARE BUILD" : (breakdownMode === "acapella" ? "ACAPELLA" : "BREAKDOWN"));
+    }} else {{
+      stepReadout.textContent = "STEP " + (step + 1);
+    }}
     dnaReadout.textContent = "Bar " + curBar + " · Beat " + curBeat;
     bdots.forEach((d, idx) => d.classList.toggle("lit", idx === (curBeat - 1)));
     if (gridEl) {{
@@ -1359,25 +1404,37 @@ chkTriplet.addEventListener("change", e => {{ tripletHats = e.target.checked; }}
 btnPlay.addEventListener("click", () => isPlaying ? stopPlayback() : startPlayback(false));
 btnCountIn.addEventListener("click", () => startPlayback(true));
 
+function syncMasterFilter() {{
+  if (!masterFilter || !audioCtx) return;
+  const freq = underwaterActive ? 540 : ((dropDrumsActive && breakdownMode === "halftime") ? 850 : 18500);
+  const qVal = underwaterActive ? 2.2 : ((dropDrumsActive && breakdownMode === "halftime") ? 1.5 : 0.7);
+  masterFilter.frequency.setTargetAtTime(freq, audioCtx.currentTime, 0.06);
+  masterFilter.Q.setTargetAtTime(qVal, audioCtx.currentTime, 0.06);
+}}
+
+const breakdownSel = document.getElementById("breakdownSelect");
+if (breakdownSel) breakdownSel.addEventListener("change", e => {{
+  breakdownMode = e.target.value || "strip";
+  syncMasterFilter();
+}});
 const btnDrop = document.getElementById("btnDropDrums");
 if (btnDrop) btnDrop.addEventListener("click", () => {{
   dropDrumsActive = !dropDrumsActive;
   btnDrop.classList.toggle("active", dropDrumsActive);
-  btnDrop.textContent = dropDrumsActive ? "DRUMS DROPPED (Tap to Bring Back)" : "DROP DRUMS (Breakdown)";
+  btnDrop.textContent = dropDrumsActive ? "BREAKDOWN LIVE (Tap to Drop Back In)" : "TRIGGER BREAKDOWN";
+  syncMasterFilter();
 }});
 const btnUnder = document.getElementById("btnUnderwater");
 if (btnUnder) btnUnder.addEventListener("click", () => {{
   underwaterActive = !underwaterActive;
   btnUnder.classList.toggle("active", underwaterActive);
-  if (masterFilter && audioCtx) {{
-    masterFilter.frequency.setTargetAtTime(underwaterActive ? 540 : 18500, audioCtx.currentTime, 0.06);
-    masterFilter.Q.setTargetAtTime(underwaterActive ? 2.2 : 0.7, audioCtx.currentTime, 0.06);
-  }}
+  syncMasterFilter();
 }});
 const btnReload = document.getElementById("btnReload");
 if (btnReload) btnReload.addEventListener("click", () => {{
   dropDrumsActive = false;
-  if (btnDrop) {{ btnDrop.classList.remove("active"); btnDrop.textContent = "DROP DRUMS (Breakdown)"; }}
+  if (btnDrop) {{ btnDrop.classList.remove("active"); btnDrop.textContent = "TRIGGER BREAKDOWN"; }}
+  syncMasterFilter();
   startPlayback(false); highlightTeleLine(0);
 }});
 const btnBounceBeat = document.getElementById("btnBounceBeat");
