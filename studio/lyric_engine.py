@@ -13,6 +13,7 @@ DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite"
 
 STYLE_OPTIONS: list[str] = [
     "Aussie / UK Drill",
+    "Country-Rap / Outlaw Trap",
     "Sydney / Melb Grime 140",
     "Trap 808",
     "Cinematic Opera-Rap",

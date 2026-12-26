@@ -247,6 +247,72 @@ function applyScaleLockAutoTune(samples, sampleRate, rootPitchClass, strength, i
   }
   return out;
 }
+
+// Fixed-interval pitch shift (TD-PSOLA, formant-friendly, duration preserved)
+function applyFixedPitchShift(samples, sampleRate, semitones, maxSeconds) {
+  const len = samples.length;
+  if (Math.abs(semitones) < 0.01 || len < 2048) return new Float32Array(samples);
+  const ratio = Math.pow(2, semitones / 12.0);
+  const processLen = (maxSeconds && maxSeconds > 0) ? Math.min(len, Math.floor(maxSeconds * sampleRate)) : len;
+  const anaWin = 1024;
+  const anaHop = 256;
+  const numFrames = Math.ceil(processLen / anaHop);
+  const f0Track = new Float32Array(numFrames);
+  const frame = new Float32Array(anaWin);
+  for (let fi = 0; fi < numFrames; fi++) {
+    const start = Math.min(processLen - anaWin, fi * anaHop);
+    if (start < 0) continue;
+    for (let i = 0; i < anaWin; i++) frame[i] = samples[start + i];
+    f0Track[fi] = detectPitchYIN(frame, sampleRate, 70, 600);
+  }
+
+  const out = new Float32Array(len);
+  const norm = new Float32Array(len);
+  let synPos = 0.0;
+  while (synPos < processLen) {
+    const fi = Math.min(numFrames - 1, Math.floor(synPos / anaHop));
+    const f0 = f0Track[fi];
+    if (f0 <= 0) {
+      const segLen = Math.min(anaHop, processLen - Math.floor(synPos));
+      const base = Math.floor(synPos);
+      for (let i = 0; i < segLen; i++) {
+        out[base + i] += samples[base + i];
+        norm[base + i] += 1.0;
+      }
+      synPos += segLen;
+      continue;
+    }
+    const periodIn = sampleRate / f0;
+    const periodOut = periodIn / ratio;
+    const halfWin = Math.max(32, Math.round(periodIn));
+    let anaCenter = Math.round(synPos);
+    const searchRad = Math.min(Math.floor(periodIn * 0.5), 200);
+    let bestPeak = anaCenter;
+    let bestAmp = -1e9;
+    const sLo = Math.max(0, anaCenter - searchRad);
+    const sHi = Math.min(processLen - 1, anaCenter + searchRad);
+    for (let k = sLo; k <= sHi; k++) {
+      if (samples[k] > bestAmp) { bestAmp = samples[k]; bestPeak = k; }
+    }
+    anaCenter = bestPeak;
+    const dstCenter = Math.round(synPos);
+    for (let k = -halfWin; k <= halfWin; k++) {
+      const srcIdx = anaCenter + k;
+      const dstIdx = dstCenter + k;
+      if (srcIdx >= 0 && srcIdx < processLen && dstIdx >= 0 && dstIdx < processLen) {
+        const w = 0.5 * (1 + Math.cos((Math.PI * k) / halfWin));
+        out[dstIdx] += samples[srcIdx] * w;
+        norm[dstIdx] += w;
+      }
+    }
+    synPos += Math.max(24, periodOut);
+  }
+  for (let i = 0; i < len; i++) {
+    if (i < processLen && norm[i] > 1e-4) out[i] = Math.max(-1, Math.min(1, out[i] / norm[i]));
+    else out[i] = samples[i];
+  }
+  return out;
+}
 """
 
 
@@ -438,11 +504,18 @@ def vocal_fx_player_html(
         <option value="0" selected>Off (Raw Natural)</option>
         <option value="0.45">Subtle Studio Polish (45%)</option>
         <option value="0.80">Modern Melodic Rap (80%)</option>
-        <option value="1.00">Hard Auto-Tune Snap (100%)</option>
+        <option value="1.00">Hard Auto-Tune ("Cher / Travis" 100%)</option>
       </select>
       <select id="tuneScale">
         <option value="active" selected>Lock to Active Key</option>
         <option value="chromatic">Chromatic (All 12 Notes)</option>
+      </select>
+      <select id="voiceFx">
+        <option value="natural" selected>Voice: Natural Lead</option>
+        <option value="studio_air">Voice: $1k Studio Mic Enhancer</option>
+        <option value="deep_drill">Voice: Deep Drill / Chopped (-4 st)</option>
+        <option value="harmonizer">Voice: Hook Harmonizer (+3rd Stack)</option>
+        <option value="vocoder">Voice: Robot / Vocoder FX</option>
       </select>
     </div>
 
@@ -536,6 +609,7 @@ const btnMix = document.getElementById("btnPlayMix");
 const btnBounce = document.getElementById("btnBounceMix");
 const tuneMode = document.getElementById("tuneMode");
 const tuneScale = document.getElementById("tuneScale");
+const voiceFx = document.getElementById("voiceFx");
 const tuneBadge = document.getElementById("tuneBadge");
 const roomSel = document.getElementById("roomSelect");
 const revSlider = document.getElementById("revSlider");
@@ -598,16 +672,32 @@ function roomParams(name) {{
 function getVocalBufferForPlayback(ac) {{
   const strength = Number(tuneMode.value);
   const scaleChoice = tuneScale.value;
-  if (strength <= 0.01) return decodedVocal;
+  const vfx = voiceFx.value;
+  const needsShift = (vfx === "deep_drill" || vfx === "harmonizer");
+  if (strength <= 0.01 && !needsShift) return decodedVocal;
 
-  const key = strength + "|" + scaleChoice + "|" + CFG.rootMidi;
+  const key = strength + "|" + scaleChoice + "|" + CFG.rootMidi + "|" + vfx;
   if (tunedVocalBuf && tunedCacheKey === key) return tunedVocalBuf;
 
+  const sr = decodedVocal.sampleRate;
   const rawCh = decodedVocal.getChannelData(0);
   const rootPc = ((CFG.rootMidi % 12) + 12) % 12;
   const isChrom = scaleChoice === "chromatic";
   const maxSec = CFG.isPro ? 0 : (CFG.freeAutoTuneSec || 15.0);
-  const tunedSamples = applyScaleLockAutoTune(rawCh, decodedVocal.sampleRate, rootPc, strength, isChrom, maxSec);
+  let tunedSamples = strength > 0.01
+    ? applyScaleLockAutoTune(rawCh, sr, rootPc, strength, isChrom, maxSec)
+    : new Float32Array(rawCh);
+
+  if (vfx === "deep_drill") {{
+    tunedSamples = applyFixedPitchShift(tunedSamples, sr, -4, maxSec);
+  }} else if (vfx === "harmonizer") {{
+    const harm = applyFixedPitchShift(tunedSamples, sr, 3, maxSec);
+    const blended = new Float32Array(tunedSamples.length);
+    for (let i = 0; i < blended.length; i++) {{
+      blended[i] = Math.max(-1, Math.min(1, 0.80 * tunedSamples[i] + 0.36 * harm[i]));
+    }}
+    tunedSamples = blended;
+  }}
 
   const outBuf = ac.createBuffer(1, tunedSamples.length, decodedVocal.sampleRate);
   outBuf.getChannelData(0).set(tunedSamples);
@@ -642,7 +732,14 @@ function trigBeatStep(ac, dest, nBuf, step, t, stepDur) {{
     g.gain.setValueAtTime(0.48, t); g.gain.exponentialRampToValueAtTime(0.001, t + Math.max(0.25, stepDur * 2.2));
     o.connect(g); g.connect(dest); o.start(t); o.stop(t + Math.max(0.27, stepDur * 2.3));
   }}
-  if (m.chord[step]) {{
+  if (m.chord[step] && m.voice === "banjo") {{
+    const f0 = midiToFreq(CFG.rootMidi + 12 + (m.chord_roots[step] || 0));
+    const o1 = ac.createOscillator(), bp = ac.createBiquadFilter(), g = ac.createGain();
+    o1.type = "sawtooth"; o1.frequency.setValueAtTime(f0, t);
+    bp.type = "bandpass"; bp.frequency.setValueAtTime(2200, t); bp.frequency.exponentialRampToValueAtTime(950, t + 0.22); bp.Q.value = 1.6;
+    g.gain.setValueAtTime(0.001, t); g.gain.linearRampToValueAtTime(0.3, t + 0.004); g.gain.exponentialRampToValueAtTime(0.001, t + 0.26);
+    o1.connect(bp); bp.connect(g); g.connect(dest); o1.start(t); o1.stop(t + 0.28);
+  }} else if (m.chord[step]) {{
     const root = CFG.rootMidi + 12 + (m.chord_roots[step] || 0);
     const f = ac.createBiquadFilter(), g = ac.createGain();
     f.type = "lowpass"; f.frequency.value = 1800;
@@ -674,7 +771,14 @@ function buildVocalChain(ac, srcNode, destNode) {{
   const comp = ac.createDynamicsCompressor();
   comp.threshold.value = -16; comp.ratio.value = 4.5; comp.attack.value = 0.005; comp.release.value = 0.12;
 
-  const dry = ac.createGain(); dry.gain.value = 0.92;
+  const vfx = voiceFx.value;
+  const dry = ac.createGain(); dry.gain.value = (vfx === "vocoder") ? 0.55 : 0.92;
+
+  if (vfx === "studio_air") {{
+    const air = ac.createBiquadFilter(); air.type = "highshelf"; air.frequency.value = 9500; air.gain.value = 4.0;
+    const warm = ac.createBiquadFilter(); warm.type = "peaking"; warm.frequency.value = 180; warm.Q.value = 0.9; warm.gain.value = 2.5;
+    eq.connect(warm); warm.connect(air); air.connect(comp);
+  }}
 
   const dL = ac.createDelay(0.1); dL.delayTime.value = 0.011;
   const dR = ac.createDelay(0.1); dR.delayTime.value = 0.023;
@@ -694,8 +798,19 @@ function buildVocalChain(ac, srcNode, destNode) {{
 
   const vOut = ac.createGain(); vOut.gain.value = Number(gainSlider.value) / 100;
 
-  srcNode.connect(hp); hp.connect(lp); lp.connect(eq); eq.connect(comp);
+  srcNode.connect(hp); hp.connect(lp); lp.connect(eq);
+  if (vfx !== "studio_air") eq.connect(comp);
   comp.connect(dry); dry.connect(vOut);
+  if (vfx === "vocoder") {{
+    const ring = ac.createGain(); ring.gain.value = 0;
+    const carrier = ac.createOscillator(); carrier.type = "sine";
+    carrier.frequency.value = midiToFreq(CFG.rootMidi + 12);
+    carrier.connect(ring.gain);
+    const ringWet = ac.createGain(); ringWet.gain.value = 0.45;
+    comp.connect(ring); ring.connect(ringWet); ringWet.connect(vOut);
+    carrier.start(ac.currentTime);
+    carrier.stop(ac.currentTime + 400);
+  }}
   comp.connect(dL); dL.connect(merger, 0, 0);
   comp.connect(dR); dR.connect(merger, 0, 1);
   merger.connect(dblGain); dblGain.connect(vOut);
@@ -934,6 +1049,7 @@ btnPlay.addEventListener("click", () => playTake(false));
 btnMix.addEventListener("click", () => playTake(true));
 btnBounce.addEventListener("click", bounceMasterMixWav);
 tuneMode.addEventListener("change", () => {{ tunedCacheKey = ""; updateParams(); }});
+voiceFx.addEventListener("change", () => {{ tunedCacheKey = ""; updateParams(); }});
 tuneScale.addEventListener("change", () => {{ tunedCacheKey = ""; updateParams(); }});
 revSlider.addEventListener("input", updateParams);
 delSlider.addEventListener("input", updateParams);

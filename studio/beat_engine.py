@@ -110,6 +110,17 @@ DRUM_PRESETS: dict[str, dict[str, Any]] = {
         "snare": [0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 1],
         "hat":   [1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 0, 0],
     },
+    "Country-Trap / Outlaw": {
+        "bpm": 88,
+        "swing": 16,
+        "triplet_hats": True,
+        "grit": 46,
+        "kit": "Heavy 808 Studio",
+        "description": "Boot-stomping 88 BPM outlaw country-rap groove with heavy 808 knock and trap hat rolls.",
+        "kick":  [1, 0, 0, 1, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 0, 0],
+        "snare": [0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0],
+        "hat":   [1, 0, 1, 1, 1, 0, 1, 0, 1, 0, 1, 1, 1, 0, 1, 1],
+    },
 }
 
 MELODY_PRESETS: dict[str, dict[str, Any]] = {
@@ -120,6 +131,14 @@ MELODY_PRESETS: dict[str, dict[str, Any]] = {
         "chord": [1, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0],
         "bass_notes":  [0, 0, 0, 0, 0, 0, 3, 0, -4, 0, 0, 0, 0, 0, -5, 0],
         "chord_roots": [0, 0, 0, 0, 0, 0, 0, 0, -4, 0, 0, 0, -5, 0, 0, 0],
+    },
+    "Country Banjo / Twang": {
+        "voice": "banjo",
+        "description": "Plucked acoustic banjo & outlaw guitar twang riff built to smash over 808s.",
+        "bass":  [1, 0, 0, 0, 0, 0, 1, 0, 1, 0, 0, 0, 0, 0, 1, 0],
+        "chord": [1, 0, 1, 0, 1, 0, 1, 1, 1, 0, 1, 0, 1, 0, 1, 0],
+        "bass_notes":  [0, 0, 0, 0, 0, 0, 3, 0, 5, 0, 0, 0, 0, 0, 7, 0],
+        "chord_roots": [0, 0, 3, 0, 5, 0, 7, 5, 3, 0, 5, 0, 7, 0, 10, 0],
     },
     "Moody Piano": {
         "voice": "piano",
@@ -1069,6 +1088,30 @@ function trigBass808(ac, dest, time, step, stepDur) {{
 // Multi-harmonic Acoustic Piano / Lush Detuned Strings / G-Funk Lead
 function trigChord(ac, dest, rBus, time, step, stepDur) {{
   const voice = state.voice;
+  if (voice === "banjo") {{
+    // Plucked country banjo / outlaw guitar twang
+    const noteMidi = (CFG.keys[activeKey] || 48) + 12 + (state.chord_roots[step] || 0);
+    const f0 = midiToFreq(noteMidi);
+    const o1 = ac.createOscillator(), o2 = ac.createOscillator();
+    o1.type = "sawtooth"; o2.type = "triangle";
+    o1.frequency.setValueAtTime(f0 * 1.015, time);
+    o1.frequency.exponentialRampToValueAtTime(f0, time + 0.025);
+    o2.frequency.setValueAtTime(f0 * 2.0, time);
+    const bp = ac.createBiquadFilter();
+    bp.type = "bandpass";
+    bp.frequency.setValueAtTime(2200, time);
+    bp.frequency.exponentialRampToValueAtTime(950, time + 0.22);
+    bp.Q.value = 1.6;
+    const bg = ac.createGain();
+    bg.gain.setValueAtTime(0.001, time);
+    bg.gain.linearRampToValueAtTime(0.32, time + 0.004);
+    bg.gain.exponentialRampToValueAtTime(0.001, time + 0.26);
+    o1.connect(bp); o2.connect(bp); bp.connect(bg); bg.connect(dest);
+    if (rBus) bg.connect(rBus);
+    o1.start(time); o2.start(time);
+    o1.stop(time + 0.28); o2.stop(time + 0.28);
+    return;
+  }}
   if (voice === "gfunk") {{
     const leadMidi = (CFG.keys[activeKey] || 48) + 24 + (state.chord_roots[step] || 0);
     const osc = ac.createOscillator(), g = ac.createGain();

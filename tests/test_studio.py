@@ -36,6 +36,7 @@ from studio.billing import (
 from studio.focus_zone import binaural_zone_html
 from studio.lyric_engine import (
     DEFAULT_GEMINI_MODEL,
+    STYLE_OPTIONS,
     analyze_rhyme_scheme,
     build_bars_prompt,
     build_finish_bar_prompt,
@@ -80,8 +81,11 @@ def _make_wav_bytes(freq_hz: float = 220.0, amp: float = 0.5, duration_s: float 
 
 class TestBeatAndAudioHtml(unittest.TestCase):
     def test_presets_and_kits_are_valid(self) -> None:
-        self.assertGreaterEqual(len(DRUM_PRESETS), 7)
-        self.assertGreaterEqual(len(MELODY_PRESETS), 5)
+        self.assertGreaterEqual(len(DRUM_PRESETS), 8)
+        self.assertGreaterEqual(len(MELODY_PRESETS), 6)
+        self.assertIn("Country-Trap / Outlaw", DRUM_PRESETS)
+        self.assertIn("Country Banjo / Twang", MELODY_PRESETS)
+        self.assertIn("Country-Rap / Outlaw Trap", STYLE_OPTIONS)
         self.assertGreaterEqual(len(KIT_VOICINGS), 3)
         self.assertEqual(len(FREE_DRUM_PRESETS), 3)
         self.assertEqual(PREFERRED_RECORDER_MIMES, ("audio/mp4", "audio/aac", "audio/webm"))
@@ -135,6 +139,8 @@ class TestBeatAndAudioHtml(unittest.TestCase):
         self.assertIn("Headphone / AirPods Sync Offset", samples[3][1])
         self.assertIn("detectSupportedRecorderMime", samples[3][1])
         self.assertIn("15s Free Auto-Tune Preview", samples[4][1])
+        self.assertIn("Cher / Travis", samples[3][1])
+        self.assertIn("voiceFx", samples[3][1])
         self.assertIn("SOUND ROCKET · 4s FLASH", samples[5][1])
 
     def test_inspect_vocal_bytes_rejects_silent_wav_and_accepts_iphone_m4a(self) -> None:
@@ -189,6 +195,27 @@ console.log(JSON.stringify({ detectedIn, detectedOut, hasNaN }));
         self.assertAlmostEqual(res["detectedIn"], 212.0, delta=2.5)
         self.assertGreater(res["detectedOut"], 216.0)
         self.assertLess(res["detectedOut"], 224.0)
+
+
+    def test_fixed_pitch_shift_deep_drill_dsp(self) -> None:
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("node not installed")
+        js_test = AUTOTUNE_DSP_JS + r"""
+const sr = 44100;
+const n = 8192;
+const input = new Float32Array(n);
+for (let i = 0; i < n; i++) input[i] = 0.6 * Math.sin(2 * Math.PI * 220.0 * i / sr);
+const shifted = applyFixedPitchShift(input, sr, -4, 0);
+const detected = detectPitchYIN(shifted.subarray(3072, 4096), sr, 70, 600);
+let hasNaN = false;
+for (let i = 0; i < shifted.length; i++) if (!Number.isFinite(shifted[i])) hasNaN = true;
+console.log(JSON.stringify({ detected, hasNaN }));
+"""
+        proc = subprocess.run([node, "-e", js_test], capture_output=True, text=True, check=True)
+        res = json.loads(proc.stdout.strip())
+        self.assertFalse(res["hasNaN"])
+        self.assertAlmostEqual(res["detected"], 174.6, delta=6.0)
 
 
 class TestRocketProBilling(unittest.TestCase):
