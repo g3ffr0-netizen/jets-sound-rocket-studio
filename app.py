@@ -29,6 +29,12 @@ from studio.billing import (
     verify_vip_code,
 )
 from studio.focus_zone import binaural_zone_html
+from studio.looper import (
+    LOOP_BAR_OPTIONS,
+    LOOP_TRACK_NAMES,
+    looper_deck_html,
+    trim_and_quantize_wav_loop,
+)
 from studio.lyric_engine import (
     DEFAULT_GEMINI_MODEL,
     MOOD_OPTIONS,
@@ -111,6 +117,12 @@ def _init_session_state() -> None:
         "last_audio_digest": "",
         "custom_beat_b64": "",
         "custom_beat_name": "",
+        "loop_bars": 2,
+        "loop_tracks": [
+            {"name": name, "audio_bytes": b"", "clip_label": ""}
+            for name in LOOP_TRACK_NAMES
+        ],
+        "last_loop_digest": "",
     }
     for k, v in defaults.items():
         if k not in st.session_state:
@@ -476,7 +488,9 @@ with st.expander("📖 How to Make a Full Song in 5 Minutes (Noob-Friendly Guide
         "4. **🔥 Step 4 — Combine Beat + Voice & Download Your Song (Bottom of Tab 3):**\n"
         "   - Once Take 1 is saved, the **Pro Vocal FX + Auto-Tune Rack** opens automatically right underneath.\n"
         "   - Pick your **Auto-Tune** (*Subtle / Melodic / Cher-Travis*), **Voice Enhancer** (*$1k Studio Mic / Deep Drill / Hook Harmonizer / Vocoder*), **Studio Space** (*Opera Hall / Studio Plate*), and nudge **AirPods Sync Offset (ms)** if Bluetooth felt slightly late.\n"
-        "   - Tap **Play Beat + Vocal** to hear your voice sitting right on top of the beat — then tap **Bounce Master Mix (.WAV)** to combine BOTH into one finished song file saved straight to your phone!"
+        "   - Tap **Play Beat + Vocal** to hear your voice sitting right on top of the beat — then tap **Bounce Master Mix (.WAV)** to combine BOTH into one finished song file saved straight to your phone!\n\n"
+        "5. **🔁 Bonus — Live 4-Track Loop Station (Tab 4 · Loop Station):**\n"
+        "   - Want to build a beatbox, hummed bassline, hook, and ad-lib stack live like a Boss RC-505 looper pedal? Pick **1, 2, or 4 Bars**, record into **Track 1 → Track 4**, then tap the glowing pads LIVE to mute/unmute layers and bounce a **4-Track Loop Mix (.WAV)**!"
     )
     st.divider()
     st.markdown(
@@ -510,8 +524,8 @@ if billing_cfg.enabled and (not is_pro) and st.session_state.get("checkout_succe
             except Exception as exc:
                 st.error(f"Could not verify subscription: {exc}")
 
-tab_beat, tab_bars, tab_booth = st.tabs(
-    ["🎛️ Beat Lab", "✍️ Bars & Song Builder", "🎙️ Vocal Booth & Zone"]
+tab_beat, tab_bars, tab_booth, tab_looper = st.tabs(
+    ["🎛️ Beat Lab", "✍️ Bars & Song Builder", "🎙️ Vocal Booth & Zone", "🔁 Loop Station"]
 )
 
 # ===========================================================================
@@ -976,6 +990,164 @@ with tab_booth:
         binaural_zone_html(),
         height="content",
         alt="Stereo Binaural Beats, Warm Brown Noise, Sound Rocket 4s Freestyle Word Flash, and Studio Sprint Timer",
+    )
+
+# ===========================================================================
+# TAB 4: 4-TRACK LIVE LOOP STATION (BOSS RC-505 STYLE)
+# ===========================================================================
+with tab_looper:
+    st.subheader("🔁 4-Track Live Loop Station")
+    st.caption(
+        "Layer up to 4 synced loops (beatbox, bass, hook, ad-libs) locked to your **Session BPM** "
+        f"(**{st.session_state['studio_bpm']} BPM**), then tap the glowing pads LIVE to drop tracks in & out like a Boss RC-505!"
+    )
+
+    lp_c1, lp_c2, lp_c3 = st.columns([1.0, 1.4, 1.0], vertical_alignment="bottom")
+    with lp_c1:
+        bars_choice = st.segmented_control(
+            "Loop length (bars)",
+            list(LOOP_BAR_OPTIONS),
+            default=int(st.session_state["loop_bars"]),
+            help="How long each loop cycle is before it repeats: 1 bar = quick beatbox hit, 2 bars = classic groove, 4 bars = full hook phrase.",
+        )
+        if bars_choice:
+            st.session_state["loop_bars"] = int(bars_choice)
+
+    loop_tracks = st.session_state["loop_tracks"]
+    with lp_c2:
+        target_track_idx = st.selectbox(
+            "Target loop track",
+            range(len(LOOP_TRACK_NAMES)),
+            format_func=lambda idx: (
+                f"{LOOP_TRACK_NAMES[idx]} {'✅ Loaded' if loop_tracks[idx].get('audio_bytes') else '· Empty'}"
+            ),
+            help="Choose which of the 4 loop pads (Track 1–4) your next recording or loaded take goes into.",
+        )
+
+    with lp_c3:
+        auto_sync_loop = st.toggle(
+            "Auto-Trim & Bar-Sync WAV",
+            value=True,
+            help="Automatically trims dead silence at the start of your mic recording and snaps it to the exact bar length at your Session BPM so all 4 loops stay locked together.",
+        )
+
+    with st.container(border=True):
+        lrec_col, lup_col = st.columns([1.3, 1.0], vertical_alignment="bottom")
+        with lrec_col:
+            loop_mic = st.audio_input(
+                f"Record into {LOOP_TRACK_NAMES[target_track_idx]} (44.1 kHz WAV)",
+                sample_rate=44100,
+                key="looper_mic_input",
+                help="Pop headphones on, turn on Metronome Click below if you want a count-in pulse, and record your loop layer.",
+            )
+        with lup_col:
+            loop_upload = st.file_uploader(
+                "Or drop a short loop / Voice Memo",
+                type=["wav", "m4a", "mp4", "aac", "webm"],
+                key="looper_file_import",
+                help="Drop any short loop or iPhone Voice Memo straight onto the selected track pad.",
+            )
+
+        incoming_loop_bytes: bytes | None = None
+        incoming_loop_name = ""
+        if loop_mic is not None:
+            incoming_loop_bytes = loop_mic.getvalue()
+            incoming_loop_name = "loop_mic.wav"
+        elif loop_upload is not None:
+            incoming_loop_bytes = loop_upload.getvalue()
+            incoming_loop_name = loop_upload.name
+
+        if incoming_loop_bytes:
+            ldigest = hashlib.sha256(incoming_loop_bytes).hexdigest()[:16] + f"_{target_track_idx}_{st.session_state['loop_bars']}"
+            if ldigest != st.session_state["last_loop_digest"]:
+                lcheck = inspect_vocal_bytes(incoming_loop_bytes, incoming_loop_name)
+                if not lcheck["ok"]:
+                    st.warning(lcheck["reason"])
+                else:
+                    final_bytes = (
+                        trim_and_quantize_wav_loop(
+                            incoming_loop_bytes,
+                            bpm=st.session_state["studio_bpm"],
+                            bars=st.session_state["loop_bars"],
+                        )
+                        if auto_sync_loop
+                        else incoming_loop_bytes
+                    )
+                    st.session_state["loop_tracks"][target_track_idx] = {
+                        "name": LOOP_TRACK_NAMES[target_track_idx],
+                        "audio_bytes": final_bytes,
+                        "clip_label": f"{st.session_state['loop_bars']}b @ {st.session_state['studio_bpm']} BPM",
+                    }
+                    st.session_state["last_loop_digest"] = ldigest
+                    st.toast(f"Loaded loop into {LOOP_TRACK_NAMES[target_track_idx]}!")
+
+        act_c1, act_c2, act_c3 = st.columns(3)
+        with act_c1:
+            if st.session_state["takes"]:
+                if st.button(
+                    "Load Booth Take → Track",
+                    width="stretch",
+                    help="Copies your currently selected Take from Tab 3 (Vocal Booth) onto this loop track.",
+                ):
+                    sel_take = st.session_state["takes"][
+                        min(st.session_state["selected_take_idx"], len(st.session_state["takes"]) - 1)
+                    ]
+                    raw_t = sel_take["wav_bytes"]
+                    synced_t = (
+                        trim_and_quantize_wav_loop(
+                            raw_t,
+                            bpm=st.session_state["studio_bpm"],
+                            bars=st.session_state["loop_bars"],
+                        )
+                        if auto_sync_loop
+                        else raw_t
+                    )
+                    st.session_state["loop_tracks"][target_track_idx] = {
+                        "name": LOOP_TRACK_NAMES[target_track_idx],
+                        "audio_bytes": synced_t,
+                        "clip_label": sel_take["label"][:22],
+                    }
+                    st.toast(f"Copied '{sel_take['label']}' → {LOOP_TRACK_NAMES[target_track_idx]}!")
+                    st.rerun()
+            else:
+                st.caption("Tip: Record above or grab a take from Tab 3.")
+
+        with act_c2:
+            if st.button(
+                "Clear Selected Track",
+                width="stretch",
+                help="Empties only the currently selected Track 1–4 pad.",
+            ):
+                st.session_state["loop_tracks"][target_track_idx] = {
+                    "name": LOOP_TRACK_NAMES[target_track_idx],
+                    "audio_bytes": b"",
+                    "clip_label": "",
+                }
+                st.session_state["last_loop_digest"] = ""
+                st.rerun()
+
+        with act_c3:
+            if st.button(
+                "Clear All 4 Tracks",
+                width="stretch",
+                help="Resets all 4 loop station tracks to empty so you can start a fresh jam.",
+            ):
+                st.session_state["loop_tracks"] = [
+                    {"name": name, "audio_bytes": b"", "clip_label": ""}
+                    for name in LOOP_TRACK_NAMES
+                ]
+                st.session_state["last_loop_digest"] = ""
+                st.rerun()
+
+    st.iframe(
+        looper_deck_html(
+            tracks=st.session_state["loop_tracks"],
+            bpm=st.session_state["studio_bpm"],
+            bars=st.session_state["loop_bars"],
+            is_pro=is_pro,
+        ),
+        height="content",
+        alt="4-Track Live Loop Station with Boss RC-505 style mute pads, level faders, metronome click, and Master Loop WAV export",
     )
 
 st.divider()

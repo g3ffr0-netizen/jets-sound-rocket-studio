@@ -34,6 +34,12 @@ from studio.billing import (
     verify_vip_code,
 )
 from studio.focus_zone import binaural_zone_html
+from studio.looper import (
+    LOOP_BAR_OPTIONS,
+    LOOP_TRACK_NAMES,
+    looper_deck_html,
+    trim_and_quantize_wav_loop,
+)
 from studio.lyric_engine import (
     DEFAULT_GEMINI_MODEL,
     STYLE_OPTIONS,
@@ -127,6 +133,19 @@ class TestBeatAndAudioHtml(unittest.TestCase):
                 ),
             ),
             ("focus_zone", binaural_zone_html()),
+            (
+                "looper_pro",
+                looper_deck_html(
+                    tracks=[{"name": LOOP_TRACK_NAMES[0], "audio_bytes": b"RIFFdemo", "clip_label": "2b @ 120 BPM"}],
+                    bpm=120,
+                    bars=2,
+                    is_pro=True,
+                ),
+            ),
+            (
+                "looper_free",
+                looper_deck_html(tracks=[], bpm=120, bars=2, is_pro=False),
+            ),
         ]
         for label, html in samples:
             self.assertNotRegex(html, r"https?://", f"{label} must have zero external URLs/CDNs")
@@ -147,6 +166,32 @@ class TestBeatAndAudioHtml(unittest.TestCase):
         self.assertIn("Cher / Travis", samples[3][1])
         self.assertIn("voiceFx", samples[3][1])
         self.assertIn("SOUND ROCKET · 4s FLASH", samples[5][1])
+        self.assertIn("bounceLoopMixWav", samples[6][1])
+        self.assertIn("Rocket Pro", samples[7][1])
+
+    def test_trim_and_quantize_wav_loop_trims_silence_and_snaps_to_bars(self) -> None:
+        sr = 44100
+        # Build 0.4s silence + 0.6s audible 220Hz tone = 1.0s total WAV
+        silence = [0] * int(sr * 0.4)
+        tone = [int(0.5 * math.sin(2.0 * math.pi * 220.0 * i / sr) * 32767) for i in range(int(sr * 0.6))]
+        all_samples = silence + tone
+        buf = io.BytesIO()
+        with wave.open(buf, "wb") as wf:
+            wf.setnchannels(1)
+            wf.setsampwidth(2)
+            wf.setframerate(sr)
+            wf.writeframes(struct.pack(f"<{len(all_samples)}h", *all_samples))
+
+        quantized = trim_and_quantize_wav_loop(buf.getvalue(), bpm=120, bars=1)
+        with wave.open(io.BytesIO(quantized), "rb") as out_wf:
+            dur_s = out_wf.getnframes() / float(out_wf.getframerate())
+            pcm = out_wf.readframes(out_wf.getnframes())
+        # 1 bar @ 120 BPM = 2.000 seconds exactly
+        self.assertAlmostEqual(dur_s, 2.0, delta=0.01)
+        # First 40ms should now contain audible energy (leading 400ms silence was trimmed)
+        early = struct.unpack(f"<{int(sr * 0.04)}h", pcm[: int(sr * 0.04) * 2])
+        self.assertGreater(max(abs(x) for x in early), 2000)
+        self.assertEqual(LOOP_BAR_OPTIONS, (1, 2, 4))
 
     def test_inspect_vocal_bytes_rejects_silent_wav_and_accepts_iphone_m4a(self) -> None:
         audible = _make_wav_bytes(freq_hz=220.0, amp=0.45)
@@ -364,7 +409,7 @@ class TestStreamlitApp(unittest.TestCase):
             at = AppTest.from_file(str(REPO_ROOT / "app.py"), default_timeout=15)
             at.run()
             self.assertFalse(at.exception, f"App raised exception: {at.exception}")
-            self.assertEqual(len(at.tabs), 3)
+            self.assertEqual(len(at.tabs), 4)
 
     def test_app_password_gate_blocks_and_unlocks(self) -> None:
         with patch.dict(
@@ -384,7 +429,7 @@ class TestStreamlitApp(unittest.TestCase):
             at.text_input[0].set_value("VIP01")
             at.button[0].click().run()
             self.assertFalse(at.exception)
-            self.assertEqual(len(at.tabs), 3)
+            self.assertEqual(len(at.tabs), 4)
 
     def test_app_freemium_checkout_success_banner(self) -> None:
         with patch.dict(
@@ -401,7 +446,7 @@ class TestStreamlitApp(unittest.TestCase):
             at.query_params["checkout"] = "success"
             at.run()
             self.assertFalse(at.exception, f"App raised exception: {at.exception}")
-            self.assertEqual(len(at.tabs), 3)
+            self.assertEqual(len(at.tabs), 4)
             self.assertTrue(any("Rocket Pro" in s.value for s in at.success))
 
 
